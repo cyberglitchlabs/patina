@@ -151,6 +151,10 @@ pub struct ProviderCfg {
     /// `http://192.168.1.50`.
     #[serde(default)]
     pub device_url: Option<String>,
+    /// `hdhomerun` only: channel numbers, such as `"5.1"`, whose listings
+    /// come from this provider alone, because another one has them wrong.
+    #[serde(default)]
+    pub exclusive_channels: Vec<String>,
     /// Where the provider's API lives (http or https). Unset means the
     /// provider's real address (Gracenote: https://tvlistings.gracenote.com).
     /// Mainly for pointing at a local fake in testing.
@@ -531,6 +535,9 @@ impl Config {
                 ProviderKind::Gracenote => {
                     if p.device_url.is_some() {
                         return bad("'device_url' is only for kind \"hdhomerun\"");
+                    }
+                    if !p.exclusive_channels.is_empty() {
+                        return bad("'exclusive_channels' is only for kind \"hdhomerun\"");
                     }
                 }
                 ProviderKind::Hdhomerun => {

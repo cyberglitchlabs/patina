@@ -221,6 +221,14 @@ those and does nothing for the rest of the horizon.
   when Gracenote later lists that time, and fills Gracenote's empty fields only
   when both have the same title. So a schedule change that only HDHomeRun knows
   of does not show.
+- **Where Gracenote is wrong:** list the channel numbers in
+  `exclusive_channels` on this provider, for example
+  `exclusive_channels = ["5.1"]`. Those stations then show only what HDHomeRun
+  lists. It takes effect at HDHomeRun's next daily download, which also drops
+  the other guide's unaired programmes there. The setting applies to the
+  station, so another number carrying the same station changes with it. While
+  HDHomeRun is down, such a station runs out of listings. A number HDHomeRun
+  does not list is left alone.
 - **If HDHomeRun was downloaded before Gracenote ever answered** (a first start
   during a Gracenote outage), its programmes sit under its own ids until the
   next daily download.

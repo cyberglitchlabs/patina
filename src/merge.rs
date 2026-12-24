@@ -39,6 +39,9 @@
 //!   scores, and fills another's empty fields only when the titles agree. It
 //!   creates a slot only where nothing is, and a slot only fallbacks vouch
 //!   for is removed when another provider lists something overlapping it.
+//! * **A channel can belong to one provider** (`Scorer::is_excluded`). The
+//!   others' responses change nothing there, and the owner's next response
+//!   drops whatever they had stored for unaired programmes.
 //! * **Aired slots are history.** A slot whose end is at or before `now` is
 //!   never updated or removed.
 //! * **A provider's thinner re-send never erases its own earlier details.**
@@ -132,8 +135,19 @@ pub trait Scorer {
     /// Score (higher is better) and how it was made up.
     fn score(&self, view: &SlotView) -> (f64, ScoreBreakdown);
 
-    /// Whether this provider is only a fallback (see the module docs).
-    fn is_fallback(&self, _provider: &ProviderId) -> bool {
+    /// Whether this provider is only a fallback on this channel (see the
+    /// module docs).
+    fn is_fallback(&self, _provider: &ProviderId, _channel: &ChannelId) -> bool {
+        false
+    }
+
+    /// Whether another provider owns this channel (see the module docs).
+    fn is_excluded(&self, _provider: &ProviderId, _channel: &ChannelId) -> bool {
+        false
+    }
+
+    /// Whether this provider alone lists this channel.
+    fn owns(&self, _provider: &ProviderId, _channel: &ChannelId) -> bool {
         false
     }
 
@@ -406,13 +420,10 @@ pub fn plan_merge(
     }
     let provider = &coverage.provider;
 
-    // Slots of this channel, oldest first (ties by id, so order is total).
-    let mut slots: Vec<&SlotWithObservations> = existing
-        .iter()
-        .filter(|s| s.slot.channel == coverage.channel)
-        .collect();
-    slots.sort_by_key(|s| (s.slot.start, s.slot.id));
-    let n = slots.len();
+    let channel = &coverage.channel;
+    if scorer.is_excluded(provider, channel) {
+        return plan;
+    }
 
     // Step 1. (`mut`: details are carried forward into it after step 2.)
     // `origin[i]` is where `fresh[i]` was in `incoming` (for `plan.matches`).
@@ -421,6 +432,32 @@ pub fn plan_merge(
         // Nothing was said, so nothing changes (not even re-scoring).
         return plan;
     }
+
+    // What an excluded provider stored for unaired programmes goes: the
+    // whole slot, or only its observation when others vouch for it too.
+    let mut kept: Vec<SlotWithObservations> = Vec::new();
+    for s in existing.iter().filter(|s| &s.slot.channel == channel) {
+        let mut s = s.clone();
+        if s.slot.end > now {
+            let (excluded, rest): (Vec<_>, Vec<_>) = s
+                .observations
+                .into_iter()
+                .partition(|o| scorer.is_excluded(&o.observation.provider, channel));
+            if rest.is_empty() && !excluded.is_empty() {
+                plan.removals.push(s.slot.id);
+                continue;
+            }
+            let id = s.slot.id;
+            plan.superseded
+                .extend(excluded.into_iter().map(|o| (id, o.observation.provider)));
+            s.observations = rest;
+        }
+        kept.push(s);
+    }
+    // Slots of this channel, oldest first (ties by id, so order is total).
+    let mut slots: Vec<&SlotWithObservations> = kept.iter().collect();
+    slots.sort_by_key(|s| (s.slot.start, s.slot.id));
+    let n = slots.len();
 
     let aired: Vec<bool> = slots.iter().map(|s| s.slot.end <= now).collect();
     // This provider's own stored observation of each slot, if any.
@@ -457,11 +494,11 @@ pub fn plan_merge(
         .map(|(k, s)| {
             let range = s.slot.start..s.slot.end;
             !aired[k]
-                && !scorer.is_fallback(provider)
+                && !scorer.is_fallback(provider, channel)
                 && s.observations
                     .iter()
                     .filter(|o| &o.observation.provider != provider)
-                    .all(|o| scorer.is_fallback(&o.observation.provider))
+                    .all(|o| scorer.is_fallback(&o.observation.provider, channel))
                 && fresh
                     .iter()
                     .any(|o| overlap_secs(&range, &(o.start..o.end)) > 0)
@@ -679,7 +716,7 @@ pub fn plan_merge(
         if o.end <= now && o.start < now - AIRED_INSERT_LOOKBACK {
             continue; // aired too long ago to be worth keeping
         }
-        let fallback = scorer.is_fallback(provider);
+        let fallback = scorer.is_fallback(provider, channel);
         let clashes_slot =
             (0..n).any(|k| !removed[k] && collides(fallback, &r, &settled.ranges[k]));
         let clashes_new = accepted.iter().any(|a| same_slot(&r, a));
@@ -1056,7 +1093,7 @@ fn score_candidate(
     };
     let (score, breakdown) = scorer.score(&view);
     Candidate {
-        fallback: scorer.is_fallback(&view.candidate.provider),
+        fallback: scorer.is_fallback(&view.candidate.provider, &view.candidate.channel),
         obs: view.candidate,
         // A broken scorer must not poison the stored score (NaN != NaN would
         // also make every later plan think the slot changed).

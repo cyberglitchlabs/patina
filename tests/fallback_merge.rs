@@ -2,7 +2,7 @@
 //! authoritative one. The cases are the four overlapping pairs seen when both
 //! first ran together, with made-up stations.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -25,6 +25,17 @@ fn at(t: &str) -> Timestamp {
 /// master guide.
 async fn ingest(
     store: &Arc<dyn Store>,
+    provider: &str,
+    fetched: &str,
+    list: &[(&str, &str, &str)],
+) {
+    ingest_owned(store, None, provider, fetched, list).await;
+}
+
+/// `ingest`, with the station belonging to `owner` alone.
+async fn ingest_owned(
+    store: &Arc<dyn Store>,
+    owner: Option<&str>,
     provider: &str,
     fetched: &str,
     list: &[(&str, &str, &str)],
@@ -61,6 +72,9 @@ async fn ingest(
     let mut ingest = WindowIngest::begin(store.clone(), &Weights::default(), None)
         .await
         .with_fallbacks(HashSet::from([ProviderId("tuner".into())]));
+    ingest.set_owners(HashMap::from_iter(
+        owner.map(|o| (ChannelId("WTST.us".into()), ProviderId(o.into()))),
+    ));
     let done = ingest
         .window(&provider, "l", at("0:00")..at("48:00"), &w, at(fetched))
         .await;
@@ -161,6 +175,45 @@ async fn details_are_only_taken_from_a_programme_with_the_same_title() {
     assert!(slots[0].genres.is_empty(), "{:?}", slots[0]);
     assert_eq!(slots[1].genres, ["Series"]);
     assert_eq!(slots[1].title, "The News!");
+}
+
+#[tokio::test]
+async fn an_owned_station_drops_and_ignores_the_others() {
+    let store = memory().await;
+    ingest(
+        &store,
+        "main",
+        "1:00",
+        &[
+            ("6:00", "7:00", "Wrong"),
+            ("7:00", "8:00", "Also Wrong"),
+            ("30:00", "31:00", "Far Ahead"),
+        ],
+    )
+    .await;
+    let right = [("6:00", "6:30", "Right"), ("6:30", "7:30", "Also Right")];
+    ingest_owned(&store, Some("tuner"), "tuner", "2:00", &right).await;
+    assert_eq!(guide(&store).await, rows(&right));
+    ingest_owned(
+        &store,
+        Some("tuner"),
+        "main",
+        "3:00",
+        &[("9:00", "10:00", "Wrong Again")],
+    )
+    .await;
+    assert_eq!(guide(&store).await, rows(&right));
+}
+
+#[tokio::test]
+async fn an_owner_takes_over_a_shared_slot() {
+    let store = memory().await;
+    ingest(&store, "main", "1:00", &[("6:00", "7:00", "Wrong")]).await;
+    let right = [("6:00", "7:00", "Right")];
+    ingest(&store, "tuner", "2:00", &right).await;
+    assert_eq!(guide(&store).await, rows(&[("6:00", "7:00", "Wrong")]));
+    ingest_owned(&store, Some("tuner"), "tuner", "3:00", &right).await;
+    assert_eq!(guide(&store).await, rows(&right));
 }
 
 /// A programme list without overlaps: (gap, length) pairs in half hours.

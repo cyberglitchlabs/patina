@@ -176,6 +176,7 @@ fn channels_are_lined_up_by_call_sign_then_number() {
             channel("5.7", "WTWO"),
             channel("6.1", "WMOVED"),
         ],
+        &[],
     );
     assert_eq!(
         names(&w),
@@ -188,6 +189,39 @@ fn channels_are_lined_up_by_call_sign_then_number() {
         ]
     );
     assert_eq!(w.observations[0].channel, ChannelId("WREF.us".into()));
+}
+
+#[test]
+fn an_exclusive_number_takes_the_reference_station_whatever_its_name() {
+    let mut w = parse(&document(&format!(
+        "{}{}{}",
+        channel_xml("US1", "11.4", "WSHOP"),
+        channel_xml("US1", "33.4", "WSHOP"),
+        programme_xml("US1", "20261031210000", "20261031213000", "Show"),
+    )));
+    // Two numbers, one station id, as when a name is shared after alignment.
+    for c in &mut w.channels {
+        c.call_sign = "WSHOP".into();
+    }
+    w.observations.truncate(1);
+    w.observations[0].channel = ChannelId("WSHOP.us".into());
+    align(
+        &mut w,
+        &[channel("11.4", "WQUEST"), channel("33.4", "WSHOP")],
+        &["11.4".into()],
+    );
+    assert_eq!(names(&w), [("11.4", "WQUEST"), ("33.4", "WSHOP")]);
+    let mut channels: Vec<&str> = w
+        .observations
+        .iter()
+        .map(|o| o.channel.0.as_str())
+        .collect();
+    channels.sort_unstable();
+    assert_eq!(
+        channels,
+        ["WQUEST.us", "WSHOP.us"],
+        "both keep the programme"
+    );
 }
 
 #[test]
@@ -263,6 +297,16 @@ async fn fake_hdhomerun() -> FakeHdHomeRun {
 }
 
 async fn start(gracenote: &FakeProvider, tuner: &FakeHdHomeRun, clock: Arc<FakeClock>) -> App {
+    start_with(gracenote, tuner, clock, "").await
+}
+
+/// `start`, with extra settings on the `hdhomerun` provider.
+async fn start_with(
+    gracenote: &FakeProvider,
+    tuner: &FakeHdHomeRun,
+    clock: Arc<FakeClock>,
+    extra: &str,
+) -> App {
     // The tuner lineup is listed first on purpose: Gracenote's channels must
     // still win.
     let text = format!(
@@ -274,6 +318,7 @@ kind = "hdhomerun"
 name = "hdhomerun"
 base_url = "{url}"
 device_url = "{url}"
+{extra}
 [[providers.lineups]]
 name = "tuner"
 
@@ -333,6 +378,29 @@ async fn observers(app: &App, channel: &str) -> Vec<String> {
     out
 }
 
+/// The providers with an observation on a slot of the shared station that
+/// has not aired by `now0`.
+async fn unaired_observers(app: &App) -> Vec<String> {
+    let slots = app
+        .store
+        .slots_with_observations(
+            &ChannelId("KTCADT.us".into()),
+            now0(),
+            at("2026-12-01T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+    let mut out: Vec<String> = slots
+        .iter()
+        .filter(|s| s.slot.end > now0())
+        .flat_map(|s| &s.observations)
+        .map(|o| o.observation.provider.0.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[tokio::test]
 async fn both_providers_fill_one_guide() {
     let gracenote = FakeProvider::start().await;
@@ -379,4 +447,30 @@ async fn the_tuner_guide_serves_alone_while_gracenote_is_down() {
     let xml = feed(&app).await;
     assert!(xml.contains("Tuner Show"), "{xml}");
     assert!(xml.contains("Only Here"), "{xml}");
+}
+
+#[tokio::test]
+async fn an_exclusive_channel_shows_only_the_tuner_guide() {
+    let gracenote = FakeProvider::start().await;
+    gracenote.set_default(Behavior::ok_shifted());
+    let tuner = fake_hdhomerun().await;
+    let clock = Arc::new(FakeClock::new(now0()));
+    let app = start_with(
+        &gracenote,
+        &tuner,
+        clock.clone(),
+        r#"exclusive_channels = ["2.1"]"#,
+    )
+    .await;
+
+    app.scheduler.tick().await;
+    assert_eq!(unaired_observers(&app).await, ["hdhomerun"]);
+    let xml = feed(&app).await;
+    assert_eq!(xml.matches("<channel ").count(), 2, "{xml}");
+    assert!(xml.contains("Tuner Show"), "{xml}");
+    assert!(!xml.contains("Father Brown"), "{xml}");
+    // Later Gracenote responses change nothing there.
+    clock.advance(Duration::from_secs(12 * 3600));
+    app.scheduler.tick().await;
+    assert_eq!(unaired_observers(&app).await, ["hdhomerun"]);
 }

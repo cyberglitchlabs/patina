@@ -418,6 +418,12 @@ fn an_hdhomerun_provider_needs_a_tuner_and_one_lineup() {
 
     let c = load(format!("{base}{device}{}", lineup("tuner"))).unwrap();
     assert_eq!(c.providers[0].budget(), 24);
+    let exclusive = "exclusive_channels=[\"5.1\"]\n";
+    let c = load(format!("{base}{device}{exclusive}{}", lineup("tuner"))).unwrap();
+    assert_eq!(c.providers[0].exclusive_channels, ["5.1"]);
+    let gracenote = format!("[[providers]]\nkind=\"gracenote\"\nname=\"gn\"\n{exclusive}");
+    let err = load(gracenote).unwrap_err().to_string();
+    assert!(err.contains("exclusive_channels"), "{err}");
 
     for (text, want) in [
         (format!("{base}{}", lineup("a")), "device_url"),

@@ -240,7 +240,15 @@ pub async fn build(config: Config, deps: AppDeps) -> Result<App, BuildError> {
         clock.clone(),
     )
     .with_metrics(metrics.clone())
-    .with_companions(companions(&config));
+    .with_companions(companions(&config))
+    .with_exclusive_channels(
+        config
+            .providers
+            .iter()
+            .filter(|p| !p.exclusive_channels.is_empty())
+            .map(|p| (ProviderId(p.name.clone()), p.exclusive_channels.clone()))
+            .collect(),
+    );
     // The janitor (retention and disk cap). Its latest report is shared with
     // `/status` through `janitor_report`.
     let janitor_report: crate::janitor::ReportSink = Arc::new(std::sync::RwLock::new(None));
