@@ -12,6 +12,8 @@ The second provider is SiliconDust's XMLTV API, chosen because it is free for HD
 
 **It only fills gaps.** The first live run had both providers' listings in one channel with different times, and arbitration by score mixed them: a winner's times overlapped the neighbouring slot, and some stations carried different programming in each guide. So the second provider is a fallback (`Scorer::is_fallback`), ranked below the others whatever it scores. This departs from the design spec's "highest score wins" (decision 11). Merging by score with stricter overlap rules was rejected: it would still mix two disagreeing schedules on one station.
 
+**Except on channels the user names.** Gracenote has been seen listing another station's programmes on a channel, checked against the television. No score can tell which guide is right, so `exclusive_channels` gives such a channel to HDHomeRun alone (`Scorer::is_excluded`). Gap filling from Gracenote was rejected there, since what it would fill with is wrong.
+
 ## Consequences
 
 Where Gracenote is stale, after a long outage for instance, a newer HDHomeRun listing does not replace it.

@@ -19,7 +19,7 @@
 //! know nothing about should neither win nor lose because of that.
 
 use jiff::{SignedDuration, Timestamp};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -404,12 +404,18 @@ pub struct WeightedScorer {
     accuracy: Arc<dyn AccuracySource>,
     /// Providers that only fill gaps (see `merge`).
     fallbacks: HashSet<ProviderId>,
+    /// Channels that one provider alone lists, and which provider.
+    owners: HashMap<ChannelId, ProviderId>,
 }
 
 impl WeightedScorer {
     pub fn with_fallbacks(mut self, fallbacks: HashSet<ProviderId>) -> Self {
         self.fallbacks = fallbacks;
         self
+    }
+
+    pub fn set_owners(&mut self, owners: HashMap<ChannelId, ProviderId>) {
+        self.owners = owners;
     }
 
     /// `weights` normally come from validated config. As a safety net, a
@@ -439,14 +445,23 @@ impl WeightedScorer {
         WeightedScorer {
             weights: ws.map(|w| w / max),
             fallbacks: HashSet::new(),
+            owners: HashMap::new(),
             accuracy,
         }
     }
 }
 
 impl Scorer for WeightedScorer {
-    fn is_fallback(&self, provider: &ProviderId) -> bool {
-        self.fallbacks.contains(provider)
+    fn is_excluded(&self, provider: &ProviderId, channel: &ChannelId) -> bool {
+        self.owners.get(channel).is_some_and(|o| o != provider)
+    }
+
+    fn owns(&self, provider: &ProviderId, channel: &ChannelId) -> bool {
+        self.owners.get(channel) == Some(provider)
+    }
+
+    fn is_fallback(&self, provider: &ProviderId, channel: &ChannelId) -> bool {
+        self.fallbacks.contains(provider) && self.owners.get(channel) != Some(provider)
     }
 
     /// score = sum(weight * signal) / sum(weight), so it stays in 0..1 for

@@ -58,6 +58,7 @@ country = "USA"
 # name = "hdhomerun"
 # device_url = "http://192.168.1.50"   # your tuner; it vouches for the download
 # daily_budget = 24                    # default for this kind
+# exclusive_channels = ["5.1"]         # where Gracenote is wrong: only HDHomeRun
 # [[providers.lineups]]
 # name = "tuner"                       # exactly one, only a name
 

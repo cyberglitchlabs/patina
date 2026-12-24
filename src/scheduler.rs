@@ -65,7 +65,7 @@ use crate::ledger::{
     self, Attempt, Classified, Decision, LineupRun, Reliability, SavedWindow, Tally, WindowWrite,
 };
 use crate::metrics::Metrics;
-use crate::model::{Observation, ProviderId};
+use crate::model::{ChannelId, Observation, ProviderId, canonical_id};
 use crate::provider::{Delivery, ParsedWindow, ProviderChannel};
 use crate::score::TimelineReport;
 use crate::store::{Store, WindowState};
@@ -205,6 +205,8 @@ pub struct Scheduler {
     metrics: Option<Arc<Metrics>>,
     /// See [`Scheduler::with_companions`].
     companions: Option<HashMap<String, HashSet<String>>>,
+    /// See [`Scheduler::with_exclusive_channels`].
+    exclusive: HashMap<ProviderId, Vec<String>>,
 }
 
 /// What the scheduler has observed, shared (behind an `Arc`) with the HTTP
@@ -364,6 +366,7 @@ impl Scheduler {
             status: Arc::new(SchedulerStatus::default()),
             metrics: None,
             companions: None,
+            exclusive: HashMap::new(),
         }
     }
 
@@ -378,6 +381,12 @@ impl Scheduler {
     /// of some other place. Without this, from every lineup.
     pub fn with_companions(mut self, companions: HashMap<String, HashSet<String>>) -> Self {
         self.companions = Some(companions);
+        self
+    }
+
+    /// Channel numbers that only the given (borrowing) provider may list.
+    pub fn with_exclusive_channels(mut self, exclusive: HashMap<ProviderId, Vec<String>>) -> Self {
+        self.exclusive = exclusive;
         self
     }
 
@@ -480,8 +489,14 @@ impl Scheduler {
                         Delivery::Windows => w..w + WINDOW,
                         Delivery::Snapshot => span(&parsed.observations, now),
                     };
-                    let done = match self.align_channels(&p.id, &lineup.name, &mut parsed).await {
-                        Ok(()) => {
+                    let ready = async {
+                        self.align_channels(&p.id, &lineup.name, &mut parsed)
+                            .await?;
+                        self.owners(&p.id, &parsed).await
+                    };
+                    let done = match ready.await {
+                        Ok(owners) => {
+                            ingest.set_owners(owners);
                             ingest
                                 .window(&p.id, &lineup.name, covered.clone(), &parsed, now)
                                 .await
@@ -528,7 +543,15 @@ impl Scheduler {
         if !self.fetch.borrows_channel_ids(provider) {
             return Ok(());
         }
-        let mut reference: Vec<ProviderChannel> = Vec::new();
+        let reference = self.reference_channels(lineup).await?;
+        let exclusive = self.exclusive.get(provider).map(Vec::as_slice);
+        align(parsed, &reference, exclusive.unwrap_or_default());
+        Ok(())
+    }
+
+    /// The authoritative providers' channels for one borrowing lineup.
+    async fn reference_channels(&self, lineup: &str) -> anyhow::Result<Vec<ProviderChannel>> {
+        let mut reference = Vec::new();
         for p in &self.providers {
             if self.fetch.borrows_channel_ids(&p.id) {
                 continue;
@@ -542,8 +565,39 @@ impl Scheduler {
                 reference.extend(self.store.provider_channels_list(&p.id, &l.name).await?);
             }
         }
-        align(parsed, &reference);
-        Ok(())
+        Ok(reference)
+    }
+
+    /// The stations that only one provider may list: those at its exclusive
+    /// numbers, once it has listed that number itself (so a number it does
+    /// not carry never loses its guide). `provider`'s response is `parsed`,
+    /// which is not stored yet.
+    async fn owners(
+        &self,
+        provider: &ProviderId,
+        parsed: &ParsedWindow,
+    ) -> anyhow::Result<HashMap<ChannelId, ProviderId>> {
+        let mut owners = HashMap::new();
+        for p in &self.providers {
+            let Some(numbers) = self.exclusive.get(&p.id) else {
+                continue;
+            };
+            for l in &p.lineups {
+                let mut own = self.store.provider_channels_list(&p.id, &l.name).await?;
+                if &p.id == provider {
+                    own.extend(parsed.channels.iter().cloned());
+                }
+                for r in self.reference_channels(&l.name).await? {
+                    let number = r.number.trim();
+                    if numbers.iter().any(|n| n.trim() == number)
+                        && own.iter().any(|c| c.number.trim() == number)
+                    {
+                        owners.insert(canonical_id(&r.call_sign), p.id.clone());
+                    }
+                }
+            }
+        }
+        Ok(owners)
     }
 
     /// Carry out what the ledger decided for one window: the lineup's

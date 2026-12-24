@@ -42,7 +42,7 @@
 //! for everything that goes through it.
 
 use jiff::{SignedDuration, Timestamp};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,6 +68,9 @@ use crate::store::{AccuracyRow, ScoreHistoryRow, Store};
 /// measures nothing (and the same data merged twice in one tick, from two
 /// overlapping windows, must not count twice).
 pub const HINDSIGHT_MIN_AGE: SignedDuration = SignedDuration::from_hours(1);
+
+/// Further ahead than any provider lists.
+const OWNED_HORIZON: SignedDuration = SignedDuration::from_hours(24 * 30);
 
 /// Store the provider's channel list of one response (keyed by its own
 /// channel ids, for matching and overrides) and the canonical channels its
@@ -159,7 +162,13 @@ impl Ingest<'_> {
             channel_present: true,
         };
 
-        let (from, to) = existing_range(&coverage, incoming);
+        let (mut from, mut to) = existing_range(&coverage, incoming);
+        // A channel's owner also clears what others stored before its first
+        // programme and beyond its last, everything that has not aired.
+        if self.scorer.owns(&coverage.provider, &coverage.channel) {
+            from = from.min(now);
+            to = to.max(now + OWNED_HORIZON);
+        }
         let existing = self
             .store
             .slots_with_observations(&coverage.channel, from, to)
@@ -305,6 +314,11 @@ impl WindowIngest {
     pub fn with_fallbacks(mut self, fallbacks: HashSet<ProviderId>) -> Self {
         self.scorer = self.scorer.with_fallbacks(fallbacks);
         self
+    }
+
+    /// The channels only one provider may list (see `merge`).
+    pub fn set_owners(&mut self, owners: HashMap<ChannelId, ProviderId>) {
+        self.scorer.set_owners(owners);
     }
 
     /// Put one clean response into the master guide, in this order: store
