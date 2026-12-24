@@ -149,7 +149,7 @@ them. Defaults:
 
 | Rule | Default |
 | --- | --- |
-| Daily request budget (per provider, per UTC day) | **150** (`daily_budget`) |
+| Daily request budget (per provider, per UTC day) | **150**, or 24 for `hdhomerun` (`daily_budget`) |
 | Minimum gap between two requests to one provider | 2 s, plus or minus up to 50 % random jitter |
 | One request in flight per provider | always |
 | Backoff after a failure | 30 s, doubling per consecutive failure, at most 1 h |
@@ -193,6 +193,37 @@ How to see it:
 - `/metrics`: `patina_provider_budget_used`, `patina_provider_budget_limit`,
   `patina_circuit_open`, `patina_provider_requests_total{outcome=...}` (the
   `skipped_*` outcomes are requests that were **not** sent).
+
+## The hdhomerun provider
+
+SiliconDust's [XMLTV API](https://info.hdhomerun.com/info/dvr:xmltv) answers
+with one document for every channel the tuner receives. Without a DVR guide
+subscription it covers only the next few days, so it backs up Gracenote for
+those and does nothing for the rest of the horizon.
+
+- **Each download** reads the current `DeviceAuth` from
+  `<device_url>/discover.json`, then asks `api.hdhomerun.com`. `DeviceAuth` is
+  a credential; Patina does not log or store it. If the tuner is unreachable,
+  the download fails like any other request.
+- **Schedule:** one download 20 to 28 hours after the last successful one, as
+  SiliconDust asks. It counts as one request against `daily_budget` (default
+  24, which only matters when retrying). Failures use the same backoff and
+  circuit breaker as Gracenote.
+- **Channel ids:** a channel with a Gracenote call sign is that station.
+  Otherwise it takes the call sign, and so the id, of the one Gracenote station
+  with the same number. Failing both it keeps its own name. Only lineups that
+  share a source with the `hdhomerun` lineup are looked at. In the feed, Gracenote's channel list
+  comes first and HDHomeRun only adds numbers Gracenote does not have, so
+  overrides with `provider_channel_id` should use Gracenote ids. HDHomeRun-only
+  channels have ids like `hdhr:99.1`.
+- **If HDHomeRun was downloaded before Gracenote ever answered** (a first start
+  during a Gracenote outage), its programmes sit under its own ids until the
+  next daily download.
+- **Images** are linked from `img.hdhomerun.com`.
+- One tuner per `hdhomerun` provider.
+- **To check it works:** `/status` lists the `hdhomerun` provider with a
+  successful fetch and one request used, and the source's matched channel
+  count does not drop.
 
 ## Channel matching and the overrides file
 

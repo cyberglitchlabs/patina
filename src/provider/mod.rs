@@ -16,6 +16,7 @@ use crate::config::LineupCfg;
 use crate::model::{Observation, ProviderId};
 
 pub mod gracenote;
+pub mod hdhomerun;
 
 /// The largest response body read from a provider or a tuner: 32 MiB. A
 /// real 6-hour Gracenote window is about 400 KB and a tuner lineup a few
@@ -104,9 +105,30 @@ pub enum FetchError {
     Fatal(String),
 }
 
+/// How a provider hands out its guide, which decides when it is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// One request per 6-hour window of the horizon.
+    Windows,
+    /// One request answers with everything the provider has. Asked about
+    /// once a day; the window passed to `fetch_window` is only a storage key.
+    Snapshot,
+}
+
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn id(&self) -> &ProviderId;
+
+    fn delivery(&self) -> Delivery {
+        Delivery::Windows
+    }
+
+    /// True when this provider's channel names are not authoritative: its
+    /// channels then take the ids of the other providers' channels with the
+    /// same number (see `channels::align`).
+    fn borrows_channel_ids(&self) -> bool {
+        false
+    }
 
     /// Perform exactly one request for the window starting at `window_start`.
     async fn fetch_window(

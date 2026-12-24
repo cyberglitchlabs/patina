@@ -25,9 +25,10 @@ use crate::channels::{
     StaticSource, TunerChannel,
 };
 use crate::clock::Clock;
-use crate::config::{Config, SourceCfg, SourceKind};
-use crate::model::{CanonicalChannel, ChannelId, MasterSlot, ProviderId};
+use crate::config::{Config, ProviderKind, SourceCfg, SourceKind};
+use crate::model::{CanonicalChannel, ChannelId, MasterSlot, ProviderId, canonical_id};
 use crate::provider::ProviderChannel;
+use crate::provider::hdhomerun::CHANNEL_ID_PREFIX;
 use crate::store::Store;
 use crate::xmltv;
 
@@ -94,14 +95,21 @@ pub fn feed_sources_from_config(
                 },
                 SourceKind::Static { channels } => Arc::new(StaticSource::from_config(channels)),
             };
-            let lineups = cfg
-                .lineups
-                .iter()
+            // Providers with authoritative channel names come first: their
+            // channels win (see `provider_channels`).
+            let mut ordered: Vec<&String> = cfg.lineups.iter().collect();
+            ordered.sort_by_key(|l| {
+                config.providers.iter().any(|p| {
+                    p.kind == ProviderKind::Hdhomerun && p.lineups.iter().any(|pl| pl.name == **l)
+                })
+            });
+            let lineups = ordered
+                .into_iter()
                 .filter_map(|l| {
                     config
                         .providers
                         .iter()
-                        .find(|p| p.lineups.iter().any(|pl| pl.name == *l))
+                        .find(|p| p.lineups.iter().any(|pl| pl.name == **l))
                         .map(|p| (ProviderId(p.name.clone()), l.clone()))
                 })
                 .collect();
@@ -437,16 +445,32 @@ impl Feeds {
 
     /// Provider channels of all the source's lineups, one per provider
     /// channel id (a station listed in two lineups must not look ambiguous).
+    /// An HDHomeRun guide channel is left out when an authoritative provider
+    /// (listed first, see `feed_sources_from_config`) has its number or id:
+    /// two guides for one station are not two stations.
     async fn provider_channels(
         &self,
         spec: &FeedSourceSpec,
     ) -> Result<Vec<ProviderChannel>, String> {
         let mut out: Vec<ProviderChannel> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
+        // Numbers and ids of the authoritative channels.
+        let mut numbers: HashSet<String> = HashSet::new();
+        let mut ids: HashSet<ChannelId> = HashSet::new();
         for (provider, lineup) in &spec.lineups {
             match self.store.provider_channels_list(provider, lineup).await {
                 Ok(list) => {
                     for c in list {
+                        let number = c.number.trim();
+                        let id = canonical_id(&c.call_sign);
+                        if c.provider_channel_id.starts_with(CHANNEL_ID_PREFIX) {
+                            if numbers.contains(number) || ids.contains(&id) {
+                                continue;
+                            }
+                        } else {
+                            numbers.insert(number.to_string());
+                            ids.insert(id);
+                        }
                         if seen.insert(c.provider_channel_id.clone()) {
                             out.push(c);
                         }

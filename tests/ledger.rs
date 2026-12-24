@@ -758,3 +758,27 @@ fn window_failure_codes_are_stable_and_unknown_text_is_generic() {
         );
     }
 }
+
+#[test]
+fn a_snapshot_is_due_20_to_28_hours_after_its_last_success() {
+    use patina::ledger::is_snapshot_due;
+    let now: Timestamp = "2026-11-01T12:00:00Z".parse().unwrap();
+    let state = |age_secs: i64, failure| WindowState {
+        window_start: now,
+        last_success: Some(now - SignedDuration::from_secs(age_secs)),
+        last_attempt: now - SignedDuration::from_secs(age_secs),
+        last_failure: failure,
+    };
+    assert!(is_snapshot_due(now, None));
+    // Whatever the spread, over a run of neighbouring success times.
+    for i in 0..500 {
+        assert!(!is_snapshot_due(now, Some(&state(20 * 3600 - 1 - i, None))));
+        assert!(is_snapshot_due(now, Some(&state(28 * 3600 + i, None))));
+    }
+    let at_24h: Vec<bool> = (0..500)
+        .map(|i| is_snapshot_due(now, Some(&state(24 * 3600 + i, None))))
+        .collect();
+    assert!(at_24h.contains(&true) && at_24h.contains(&false), "spread");
+    let failed = state(60, Some(patina::ledger::WindowFailure::MergeFailed));
+    assert!(!is_snapshot_due(now, Some(&failed)));
+}

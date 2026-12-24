@@ -50,6 +50,17 @@ lineup_id = "USA-IL12345-X"
 postal_code = "60601"
 country = "USA"
 
+# Optional second provider: SiliconDust's free guide for your own HDHomeRun
+# (a few days long), downloaded about once a day. It backs up Gracenote for
+# the near days. Add its lineup name to the source's `lineups` below.
+# [[providers]]
+# kind = "hdhomerun"
+# name = "hdhomerun"
+# device_url = "http://192.168.1.50"   # your tuner; it vouches for the download
+# daily_budget = 24                    # default for this kind
+# [[providers.lineups]]
+# name = "tuner"                       # exactly one, only a name
+
 # Channel sources. Repeat [[sources]] for more than one.
 # Each source gets a feed at /xmltv/<name>.xml. Sources have no name key; the
 # name is the kind plus its 1-based position among sources of that kind:

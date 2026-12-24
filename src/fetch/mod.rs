@@ -42,7 +42,7 @@ pub use crate::clock::{Clock, SystemClock};
 use crate::config::LineupCfg;
 use crate::metrics::{Metrics, Outcome};
 use crate::model::ProviderId;
-use crate::provider::{FetchError, ParsedWindow, Provider, RawResponse};
+use crate::provider::{Delivery, FetchError, ParsedWindow, Provider, RawResponse};
 use crate::store::{ProviderFetchState, Store};
 pub use breaker::CircuitState;
 use breaker::{Failure, Hold, Policy};
@@ -260,6 +260,20 @@ impl FetchLayer {
     pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = Some(metrics);
         self
+    }
+
+    /// How `provider` delivers its guide (`Windows` if it is unknown).
+    pub fn delivery(&self, provider: &ProviderId) -> Delivery {
+        self.entries
+            .get(provider)
+            .map_or(Delivery::Windows, |e| e.provider.delivery())
+    }
+
+    /// See [`Provider::borrows_channel_ids`].
+    pub fn borrows_channel_ids(&self, provider: &ProviderId) -> bool {
+        self.entries
+            .get(provider)
+            .is_some_and(|e| e.provider.borrows_channel_ids())
     }
 
     /// Count one outcome for `pid` (a configured provider: callers only

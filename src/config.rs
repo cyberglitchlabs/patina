@@ -115,8 +115,12 @@ impl Weights {
 pub struct LineupCfg {
     /// Local nickname; sources refer to lineups by this name.
     pub name: String,
+    /// The next three are Gracenote's; an `hdhomerun` lineup leaves them out.
+    #[serde(default)]
     pub lineup_id: String,
+    #[serde(default)]
     pub postal_code: String,
+    #[serde(default)]
     pub country: String,
 }
 
@@ -124,11 +128,14 @@ pub struct LineupCfg {
 #[serde(rename_all = "lowercase")]
 pub enum ProviderKind {
     Gracenote,
+    /// SiliconDust's guide for HDHomeRun owners.
+    Hdhomerun,
 }
 
-fn default_budget() -> u32 {
-    150
-}
+/// Gracenote is asked window by window; SiliconDust about once a day, so its
+/// default budget only leaves room for retries.
+const GRACENOTE_BUDGET: u32 = 150;
+const HDHOMERUN_BUDGET: u32 = 24;
 
 /// A guide provider and the lineups to fetch from it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -136,9 +143,14 @@ fn default_budget() -> u32 {
 pub struct ProviderCfg {
     pub kind: ProviderKind,
     pub name: String,
-    /// Hard cap on requests per day; must be at least 1.
-    #[serde(default = "default_budget")]
-    pub daily_budget: u32,
+    /// Hard cap on requests per day; must be at least 1. Unset means the
+    /// kind's default, see [`ProviderCfg::budget`].
+    #[serde(default)]
+    pub daily_budget: Option<u32>,
+    /// `hdhomerun` only: the tuner that vouches for us, for example
+    /// `http://192.168.1.50`.
+    #[serde(default)]
+    pub device_url: Option<String>,
     /// Where the provider's API lives (http or https). Unset means the
     /// provider's real address (Gracenote: https://tvlistings.gracenote.com).
     /// Mainly for pointing at a local fake in testing.
@@ -146,6 +158,15 @@ pub struct ProviderCfg {
     pub base_url: Option<String>,
     #[serde(default)]
     pub lineups: Vec<LineupCfg>,
+}
+
+impl ProviderCfg {
+    pub fn budget(&self) -> u32 {
+        self.daily_budget.unwrap_or(match self.kind {
+            ProviderKind::Gracenote => GRACENOTE_BUDGET,
+            ProviderKind::Hdhomerun => HDHOMERUN_BUDGET,
+        })
+    }
 }
 
 /// A channel declared by hand in a `static` source.
@@ -292,6 +313,10 @@ pub struct Config {
 
 /// The longest guide horizon `horizon_days` may ask for, in days.
 pub const MAX_HORIZON_DAYS: u32 = 14;
+
+fn is_http(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https")
+}
 
 /// Parse an env var with `FromStr`, naming the variable if it fails.
 fn env_parse<T: FromStr>(env: &HashMap<String, String>, var: &str) -> Result<Option<T>, ConfigError>
@@ -480,29 +505,56 @@ impl Config {
                     p.name
                 )));
             }
-            if p.daily_budget == 0 {
+            if p.daily_budget == Some(0) {
                 return Err(ConfigError::Invalid(format!(
                     "provider '{}': daily_budget must be at least 1",
                     p.name
                 )));
             }
-            if let Some(u) = &p.base_url {
-                let ok = url::Url::parse(u)
-                    .map(|u| u.scheme() == "http" || u.scheme() == "https")
-                    .unwrap_or(false);
-                if !ok {
+            for (field, value) in [("base_url", &p.base_url), ("device_url", &p.device_url)] {
+                if let Some(u) = value
+                    && !is_http(u)
+                {
                     return Err(ConfigError::Invalid(format!(
-                        "provider '{}': base_url must be an http(s) URL (got '{u}')",
+                        "provider '{}': {field} must be an http(s) URL (got '{u}')",
                         p.name
                     )));
                 }
             }
+            let bad = |problem: &str| {
+                Err(ConfigError::Invalid(format!(
+                    "provider '{}': {problem}",
+                    p.name
+                )))
+            };
+            match p.kind {
+                ProviderKind::Gracenote => {
+                    if p.device_url.is_some() {
+                        return bad("'device_url' is only for kind \"hdhomerun\"");
+                    }
+                }
+                ProviderKind::Hdhomerun => {
+                    if p.device_url.is_none() {
+                        return bad("kind \"hdhomerun\" requires 'device_url'");
+                    }
+                    // One download covers the whole tuner; a second lineup
+                    // would only fetch it again.
+                    if p.lineups.len() != 1 {
+                        return bad("kind \"hdhomerun\" takes exactly one lineup");
+                    }
+                }
+            }
             for l in &p.lineups {
-                if l.name.is_empty() || l.lineup_id.is_empty() {
-                    return Err(ConfigError::Invalid(format!(
-                        "provider '{}': lineup 'name' and 'lineup_id' must not be empty",
-                        p.name
-                    )));
+                let gracenote = p.kind == ProviderKind::Gracenote;
+                if l.name.is_empty() {
+                    return bad("lineup 'name' must not be empty");
+                }
+                if gracenote
+                    && (l.lineup_id.is_empty() || l.postal_code.is_empty() || l.country.is_empty())
+                {
+                    return bad(
+                        "lineup 'lineup_id', 'postal_code' and 'country' must not be empty",
+                    );
                 }
                 if !lineup_names.insert(l.name.as_str()) {
                     return Err(ConfigError::Invalid(format!(

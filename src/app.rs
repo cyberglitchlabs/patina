@@ -10,7 +10,7 @@
 //! starts NO background task and binds NO socket. [`App::run`] does that.
 //! `main` stays a thin wrapper: config loading, logging, signals, exit codes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::IntoFuture;
 use std::sync::Arc;
@@ -30,6 +30,7 @@ use crate::metrics::Metrics;
 use crate::model::ProviderId;
 use crate::provider::Provider;
 use crate::provider::gracenote::{DEFAULT_BASE_URL, GracenoteProvider, http_client};
+use crate::provider::hdhomerun::{self, HdHomeRunProvider};
 use crate::scheduler::{ProviderRef, Scheduler, SchedulerDeps};
 use crate::status::{ADMIN_STORE_TIMEOUT, Admin, AdminDeps};
 use crate::store::Store;
@@ -112,6 +113,19 @@ pub struct App {
     pub metrics: Arc<Metrics>,
 }
 
+/// For each lineup, the lineups that some source lists together with it.
+fn companions(config: &Config) -> HashMap<String, HashSet<String>> {
+    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    for source in &config.sources {
+        for lineup in &source.lineups {
+            out.entry(lineup.clone())
+                .or_default()
+                .extend(source.lineups.iter().cloned());
+        }
+    }
+    out
+}
+
 /// Wire everything together. Starts nothing; binds nothing.
 pub async fn build(config: Config, deps: AppDeps) -> Result<App, BuildError> {
     // Validate every source's overrides file now, so a typo is a startup
@@ -162,9 +176,24 @@ pub async fn build(config: Config, deps: AppDeps) -> Result<App, BuildError> {
                     base,
                 ))
             }
+            ProviderKind::Hdhomerun => {
+                let parse = |u: &str| {
+                    url::Url::parse(u).map_err(|e| BuildError::BaseUrl {
+                        provider: p.name.clone(),
+                        error: e.to_string(),
+                    })
+                };
+                // Both validated by Config::load.
+                Arc::new(HdHomeRunProvider::new(
+                    id.clone(),
+                    client.clone(),
+                    parse(p.base_url.as_deref().unwrap_or(hdhomerun::DEFAULT_BASE_URL))?,
+                    parse(p.device_url.as_deref().unwrap_or_default())?,
+                ))
+            }
         };
         providers.push(provider);
-        daily_budgets.insert(id.clone(), p.daily_budget);
+        daily_budgets.insert(id.clone(), p.budget());
         refs.push(ProviderRef {
             id,
             lineups: p.lineups.clone(),
@@ -210,7 +239,8 @@ pub async fn build(config: Config, deps: AppDeps) -> Result<App, BuildError> {
         },
         clock.clone(),
     )
-    .with_metrics(metrics.clone());
+    .with_metrics(metrics.clone())
+    .with_companions(companions(&config));
     // The janitor (retention and disk cap). Its latest report is shared with
     // `/status` through `janitor_report`.
     let janitor_report: crate::janitor::ReportSink = Arc::new(std::sync::RwLock::new(None));
