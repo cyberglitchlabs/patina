@@ -10,7 +10,11 @@ The second provider is SiliconDust's XMLTV API, chosen because it is free for HD
 
 **It names stations its own way.** The master guide is keyed by an id made from the call sign, so before ingest a channel whose call sign Gracenote does not know takes the call sign of the Gracenote channel with the same number. Call sign goes first because the two disagree about some numbers. Only lineups that share a source are compared. Feeds list Gracenote's channels first and add only the numbers it lacks. Keying the merge on channel number instead was rejected: ids are persisted and Jellyfin's mappings hang off them (ADR 0001).
 
+**It only fills gaps.** The first live run had both providers' listings in one channel with different times, and arbitration by score mixed them: a winner's times overlapped the neighbouring slot, and some stations carried different programming in each guide. So the second provider is a fallback (`Scorer::is_fallback`), ranked below the others whatever it scores. This departs from the design spec's "highest score wins" (decision 11). Merging by score with stricter overlap rules was rejected: it would still mix two disagreeing schedules on one station.
+
 ## Consequences
+
+Where Gracenote is stale, after a long outage for instance, a newer HDHomeRun listing does not replace it.
 
 SiliconDust's data is reported to come from Gracenote too, so the cross-provider agreement signal stays at weight 0 and unconnected: two copies agreeing proves little.
 

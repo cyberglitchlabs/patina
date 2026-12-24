@@ -216,6 +216,11 @@ those and does nothing for the rest of the horizon.
   comes first and HDHomeRun only adds numbers Gracenote does not have, so
   overrides with `provider_channel_id` should use Gracenote ids. HDHomeRun-only
   channels have ids like `hdhr:99.1`.
+- **Fallback only:** where Gracenote lists something, its times and title
+  stand. HDHomeRun adds a programme only where nothing overlaps it, gives way
+  when Gracenote later lists that time, and fills Gracenote's empty fields only
+  when both have the same title. So a schedule change that only HDHomeRun knows
+  of does not show.
 - **If HDHomeRun was downloaded before Gracenote ever answered** (a first start
   during a Gracenote outage), its programmes sit under its own ids until the
   next daily download.

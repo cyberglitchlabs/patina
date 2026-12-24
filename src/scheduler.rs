@@ -434,7 +434,16 @@ impl Scheduler {
             &self.weights,
             self.feed_generation.clone(),
         )
-        .await;
+        .await
+        // A provider that borrows channel ids is also a fallback: its
+        // listings only fill what the others leave empty.
+        .with_fallbacks(
+            self.providers
+                .iter()
+                .filter(|p| self.fetch.borrows_channel_ids(&p.id))
+                .map(|p| p.id.clone())
+                .collect(),
+        );
 
         // Which windows are due, for every provider lineup.
         let due = self.due_windows(now).await;

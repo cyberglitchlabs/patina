@@ -34,6 +34,11 @@
 //!   Announced" block) is far more likely a placeholder or a thin response
 //!   than a real schedule change, so it contradicts none of them; it is only
 //!   recorded on the slot it overlaps most, and the others stay as they are.
+//! * **A fallback provider only fills gaps** (`Scorer::is_fallback`, ADR
+//!   0005). Its observation never outranks another provider's, however it
+//!   scores, and fills another's empty fields only when the titles agree. It
+//!   creates a slot only where nothing is, and a slot only fallbacks vouch
+//!   for is removed when another provider lists something overlapping it.
 //! * **Aired slots are history.** A slot whose end is at or before `now` is
 //!   never updated or removed.
 //! * **A provider's thinner re-send never erases its own earlier details.**
@@ -52,6 +57,7 @@ use std::cmp::Ordering;
 use std::ops::Range;
 
 use crate::model::{ChannelId, MasterSlot, Observation, ProviderId, ScoreBreakdown, SlotId};
+use crate::score::normalize_title;
 
 // ---------------------------------------------------------------------------
 // Inputs
@@ -125,6 +131,11 @@ pub struct SlotView {
 pub trait Scorer {
     /// Score (higher is better) and how it was made up.
     fn score(&self, view: &SlotView) -> (f64, ScoreBreakdown);
+
+    /// Whether this provider is only a fallback (see the module docs).
+    fn is_fallback(&self, _provider: &ProviderId) -> bool {
+        false
+    }
 
     /// Running averages for a provider on a channel, if the scorer keeps them.
     /// They are copied into `SlotView::provider_stats`.
@@ -437,6 +448,26 @@ pub fn plan_merge(
     }
     let fresh = fresh; // read-only from here on
 
+    // Slots that only fallback providers vouch for (leaving out this
+    // provider's own record) and that this response overlaps. Only an
+    // authoritative response displaces them.
+    let displaceable: Vec<bool> = slots
+        .iter()
+        .enumerate()
+        .map(|(k, s)| {
+            let range = s.slot.start..s.slot.end;
+            !aired[k]
+                && !scorer.is_fallback(provider)
+                && s.observations
+                    .iter()
+                    .filter(|o| &o.observation.provider != provider)
+                    .all(|o| scorer.is_fallback(&o.observation.provider))
+                && fresh
+                    .iter()
+                    .any(|o| overlap_secs(&range, &(o.start..o.end)) > 0)
+        })
+        .collect();
+
     // For each incoming observation: how many future slots it is the same
     // slot as (by the slot's range or by this provider's record of it), the
     // same test the matching uses. Fixed from the stored data.
@@ -503,7 +534,12 @@ pub fn plan_merge(
             .collect();
         // Removed: contradicted and nobody else vouches for the slot.
         removed = (0..n)
-            .map(|k| contradicted[k] && slots[k].observations.len() == 1)
+            .map(|k| {
+                (contradicted[k] && slots[k].observations.len() == 1)
+                    || (displaceable[k]
+                        && incoming_of[k].is_none()
+                        && (own[k].is_none() || contradicted[k]))
+            })
             .collect();
 
         // Step 4.
@@ -643,7 +679,9 @@ pub fn plan_merge(
         if o.end <= now && o.start < now - AIRED_INSERT_LOOKBACK {
             continue; // aired too long ago to be worth keeping
         }
-        let clashes_slot = (0..n).any(|k| !removed[k] && same_slot(&r, &settled.ranges[k]));
+        let fallback = scorer.is_fallback(provider);
+        let clashes_slot =
+            (0..n).any(|k| !removed[k] && collides(fallback, &r, &settled.ranges[k]));
         let clashes_new = accepted.iter().any(|a| same_slot(&r, a));
         if clashes_slot || clashes_new {
             // It is the same slot as something we hold but could not be
@@ -838,6 +876,18 @@ struct Candidate {
     obs: Observation,
     score: f64,
     breakdown: ScoreBreakdown,
+    /// From a fallback provider.
+    fallback: bool,
+}
+
+/// Whether a time range may not be used next to `other`: the same slot, or,
+/// for a fallback's range, any overlap at all.
+fn collides(fallback: bool, a: &Range<Timestamp>, other: &Range<Timestamp>) -> bool {
+    if fallback {
+        overlap_secs(a, other) > 0
+    } else {
+        same_slot(a, other)
+    }
 }
 
 /// Result of step 4 for every slot (indexed like `slots`).
@@ -942,7 +992,8 @@ fn settle(
             // would turn into history (which nothing may change) by our own
             // hand, and the next plan would then match differently.
             let free = want.end > now
-                && (0..n).all(|m| m == k || removed[m] || !same_slot(&want, &ranges[m]));
+                && (0..n)
+                    .all(|m| m == k || removed[m] || !collides(winner.fallback, &want, &ranges[m]));
             if ranges[k] != want && free {
                 ranges[k] = want;
                 moved = true;
@@ -1005,6 +1056,7 @@ fn score_candidate(
     };
     let (score, breakdown) = scorer.score(&view);
     Candidate {
+        fallback: scorer.is_fallback(&view.candidate.provider),
         obs: view.candidate,
         // A broken scorer must not poison the stored score (NaN != NaN would
         // also make every later plan think the slot changed).
@@ -1013,11 +1065,12 @@ fn score_candidate(
     }
 }
 
-/// Ranking: higher score first; ties go to the fresher fetch, then to the
+/// Ranking: fallbacks last; then higher score first; ties go to the fresher fetch, then to the
 /// lower provider id, so the result never depends on input order.
 fn rank_order(a: &Candidate, b: &Candidate) -> Ordering {
-    b.score
-        .total_cmp(&a.score)
+    a.fallback
+        .cmp(&b.fallback)
+        .then(b.score.total_cmp(&a.score))
         .then(b.obs.fetched_at.cmp(&a.obs.fetched_at))
         .then(a.obs.provider.cmp(&b.obs.provider))
 }
@@ -1032,7 +1085,14 @@ fn build_fields(ranked: &[Candidate], winner: usize) -> SlotFields {
             ranked
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| *i != winner)
+                .filter(|(i, c)| {
+                    // A fallback showing another title may well be describing
+                    // another programme.
+                    *i != winner
+                        && (!c.fallback
+                            || ranked[winner].fallback
+                            || normalize_title(&c.obs.title) == normalize_title(&w.title))
+                })
                 .map(|(_, c)| &c.obs),
         )
         .collect();
