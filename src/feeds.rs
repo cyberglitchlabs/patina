@@ -28,6 +28,7 @@ use crate::clock::Clock;
 use crate::config::{Config, ProviderKind, SourceCfg, SourceKind};
 use crate::model::{CanonicalChannel, ChannelId, MasterSlot, ProviderId, canonical_id};
 use crate::provider::ProviderChannel;
+use crate::provider::hdhomerun::CHANNEL_ID_PREFIX;
 use crate::store::Store;
 use crate::xmltv;
 
@@ -444,32 +445,33 @@ impl Feeds {
 
     /// Provider channels of all the source's lineups, one per provider
     /// channel id (a station listed in two lineups must not look ambiguous).
-    /// A later provider only adds channels whose number and canonical id no
-    /// earlier provider lists: two guides for one station are not two
-    /// stations.
+    /// An HDHomeRun guide channel is left out when an authoritative provider
+    /// (listed first, see `feed_sources_from_config`) has its number or id:
+    /// two guides for one station are not two stations.
     async fn provider_channels(
         &self,
         spec: &FeedSourceSpec,
     ) -> Result<Vec<ProviderChannel>, String> {
         let mut out: Vec<ProviderChannel> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        // Numbers and ids listed by the providers before the current one.
+        // Numbers and ids of the authoritative channels.
         let mut numbers: HashSet<String> = HashSet::new();
         let mut ids: HashSet<ChannelId> = HashSet::new();
-        let mut current: Option<&ProviderId> = None;
         for (provider, lineup) in &spec.lineups {
-            if current.is_some_and(|c| c != provider) {
-                numbers.extend(out.iter().map(|c| c.number.trim().to_string()));
-                ids.extend(out.iter().map(|c| canonical_id(&c.call_sign)));
-            }
-            current = Some(provider);
             match self.store.provider_channels_list(provider, lineup).await {
                 Ok(list) => {
                     for c in list {
-                        if !numbers.contains(c.number.trim())
-                            && !ids.contains(&canonical_id(&c.call_sign))
-                            && seen.insert(c.provider_channel_id.clone())
-                        {
+                        let number = c.number.trim();
+                        let id = canonical_id(&c.call_sign);
+                        if c.provider_channel_id.starts_with(CHANNEL_ID_PREFIX) {
+                            if numbers.contains(number) || ids.contains(&id) {
+                                continue;
+                            }
+                        } else {
+                            numbers.insert(number.to_string());
+                            ids.insert(id);
+                        }
+                        if seen.insert(c.provider_channel_id.clone()) {
                             out.push(c);
                         }
                     }

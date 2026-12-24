@@ -132,8 +132,8 @@ url = "http://192.168.1.50"
 lineups = ["home", "tuner"]          # both, so both guides fill one channel
 ```
 
-Channels are lined up by number: where Gracenote has the same number, its call
-sign and id are used, so existing Jellyfin mappings stay. Forum reports say
+Channels are lined up by call sign, then by number, and take Gracenote's call
+sign and id, so existing Jellyfin mappings stay. Forum reports say
 SiliconDust's data also comes from Gracenote, so treat it as protection against
 outages, not as a second opinion on the listings. Details:
 [`docs/operations.md`](docs/operations.md#the-hdhomerun-provider).

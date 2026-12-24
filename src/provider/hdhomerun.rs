@@ -26,6 +26,9 @@ use crate::config::LineupCfg;
 use crate::model::{Observation, ProviderId, canonical_id};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.hdhomerun.com/";
+/// Starts every provider channel id of this provider, so feeds can tell its
+/// channels from authoritative ones.
+pub const CHANNEL_ID_PREFIX: &str = "hdhr:";
 /// SiliconDust documents the API for third-party clients, so say who we are.
 const USER_AGENT: &str = concat!("patina/", env!("CARGO_PKG_VERSION"));
 const MAX_TITLE_CHARS: usize = 500;
@@ -144,7 +147,12 @@ impl Provider for HdHomeRunProvider {
         let retry_after = header(reqwest::header::RETRY_AFTER);
         let gzipped = header(reqwest::header::CONTENT_ENCODING)
             .is_some_and(|v| v.eq_ignore_ascii_case("gzip"));
-        map_status(status, retry_after.as_deref())?;
+        // 400 means "not this window" to the fetch layer; here there is only
+        // the whole guide, so it is an ordinary failure.
+        map_status(status, retry_after.as_deref()).map_err(|e| match e {
+            FetchError::BadWindow => FetchError::Fatal(format!("HTTP {status}")),
+            other => other,
+        })?;
         let body = read_body_limited(resp, MAX_BODY_BYTES)
             .await
             .map_err(FetchError::Transient)?;
@@ -201,7 +209,7 @@ impl Provider for HdHomeRunProvider {
             }
             stations.entry(xml_id).or_default().push(out.channels.len());
             out.channels.push(ProviderChannel {
-                provider_channel_id: format!("hdhr:{number}"),
+                provider_channel_id: format!("{CHANNEL_ID_PREFIX}{number}"),
                 call_sign: call_sign(&names, &number),
                 number,
             });
@@ -268,6 +276,11 @@ impl Provider for HdHomeRunProvider {
                     fetched_at,
                 });
             }
+        }
+        // Success would put the next download a day away, so an answer with
+        // nothing in it is a failure, to be retried.
+        if out.observations.is_empty() {
+            return fail("no programmes in the document".to_string());
         }
         out
     }

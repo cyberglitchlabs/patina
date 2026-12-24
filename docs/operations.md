@@ -209,10 +209,10 @@ those and does nothing for the rest of the horizon.
   SiliconDust asks. It counts as one request against `daily_budget` (default
   24, which only matters when retrying). Failures use the same backoff and
   circuit breaker as Gracenote.
-- **Channel ids:** a tuner channel takes the call sign, and so the id, of the
-  Gracenote channel with the same number. If Gracenote lists two stations on
-  that number, the one with the matching call sign wins. A channel Gracenote
-  does not list keeps the tuner's name. In the feed, Gracenote's channel list
+- **Channel ids:** a channel with a Gracenote call sign is that station.
+  Otherwise it takes the call sign, and so the id, of the one Gracenote station
+  with the same number. Failing both it keeps its own name. Only lineups that
+  share a source with the `hdhomerun` lineup are looked at. In the feed, Gracenote's channel list
   comes first and HDHomeRun only adds numbers Gracenote does not have, so
   overrides with `provider_channel_id` should use Gracenote ids. HDHomeRun-only
   channels have ids like `hdhr:99.1`.

@@ -156,13 +156,13 @@ fn bad_documents_are_parse_errors() {
 }
 
 #[test]
-fn channels_take_the_reference_name_by_number() {
+fn channels_are_lined_up_by_call_sign_then_number() {
     let mut w = parse(&document(&format!(
         "{}{}{}{}{}{}",
         channel_xml("US1", "2.1", "OTHERNAME"),
-        channel_xml("US2", "5.6", "WDUP2"),
+        channel_xml("US2", "4.1", "WMOVED"),
         channel_xml("US3", "5.7", "WHAT"),
-        channel_xml("US4", "99.1", "WTAKEN"),
+        channel_xml("US4", "6.1", "WSTALE"),
         channel_xml("US5", "99.2", "WOWN"),
         programme_xml("US1", "20261031210000", "20261031213000", "Show"),
     )));
@@ -170,24 +170,31 @@ fn channels_take_the_reference_name_by_number() {
         &mut w,
         &[
             channel("2.1", "WREF"),
-            channel("5.6", "WDUP1"),
-            channel("5.6", "WDUP2"),
+            channel("4", "WMOVED"),
+            channel("4.1", "WNOTIT"),
             channel("5.7", "WONE"),
             channel("5.7", "WTWO"),
-            channel("8.1", "WTAKEN"),
+            channel("6.1", "WMOVED"),
         ],
     );
     assert_eq!(
         names(&w),
         [
             ("2.1", "WREF"),
-            ("5.6", "WDUP2"),        // told apart by name
-            ("5.7", "WHAT"),         // two candidates, neither matches
-            ("99.1", "WTAKEN 99.1"), // another station already has that id
+            ("4.1", "WMOVED"), // the name beats the number
+            ("5.7", "WHAT"),   // two candidates
+            ("6.1", "WSTALE"), // that station is already here by name
             ("99.2", "WOWN"),
         ]
     );
     assert_eq!(w.observations[0].channel, ChannelId("WREF.us".into()));
+}
+
+#[test]
+fn a_document_without_programmes_is_a_parse_error() {
+    for body in ["", &channel_xml("US1", "2.1", "WAAA")] {
+        assert!(parse(&document(body)).parse_error.is_some(), "{body:?}");
+    }
 }
 
 // ----------------------------------------------------------------- the stack

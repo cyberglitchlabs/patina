@@ -12,43 +12,42 @@ use crate::model::{ChannelId, canonical_id};
 use crate::provider::{ParsedWindow, ProviderChannel};
 
 /// Rename `parsed`'s channels after the `reference` channels (those of the
-/// authoritative providers) and move its programmes along.
+/// authoritative providers) and move its programmes along. The call sign
+/// identifies a station better than the number does (guides disagree about
+/// some numbers), so:
 ///
-/// * One reference station has the channel's number: take its call sign.
-/// * Several do: take the one whose call sign also matches, if any.
-/// * Otherwise the channel keeps its own name, with the number appended if a
-///   reference station elsewhere already uses that id, so that two different
-///   stations are never merged.
+/// * A channel whose call sign is a reference station's stays as it is.
+/// * Otherwise, if exactly one reference station has its number and no other
+///   channel here is that station by name, it takes that station's call sign.
+/// * Otherwise it keeps its own name.
 pub fn align(parsed: &mut ParsedWindow, reference: &[ProviderChannel]) {
-    let taken: HashSet<ChannelId> = reference
+    let known: HashSet<ChannelId> = reference
         .iter()
         .map(|r| canonical_id(&r.call_sign))
+        .collect();
+    let named: HashSet<ChannelId> = parsed
+        .channels
+        .iter()
+        .map(|c| canonical_id(&c.call_sign))
+        .filter(|id| known.contains(id))
         .collect();
     let mut renamed: HashMap<ChannelId, ChannelId> = HashMap::new();
     for c in &mut parsed.channels {
         let old = canonical_id(&c.call_sign);
-        let number = c.number.trim();
-        let same_number: Vec<&ProviderChannel> = reference
-            .iter()
-            .filter(|r| r.number.trim() == number)
-            .collect();
-        let station: HashSet<ChannelId> = same_number
-            .iter()
-            .map(|r| canonical_id(&r.call_sign))
-            .collect();
-        let found = if station.len() == 1 {
-            same_number.first()
-        } else {
-            same_number
-                .iter()
-                .find(|r| canonical_id(&r.call_sign) == old)
-        };
-        match found {
-            Some(r) => c.call_sign = r.call_sign.clone(),
-            None if taken.contains(&old) => c.call_sign = format!("{} {number}", c.call_sign),
-            None => continue,
+        if known.contains(&old) {
+            continue;
         }
-        renamed.insert(old, canonical_id(&c.call_sign));
+        let number = c.number.trim();
+        let mut same_number = reference.iter().filter(|r| r.number.trim() == number);
+        let Some(first) = same_number.next() else {
+            continue;
+        };
+        let new = canonical_id(&first.call_sign);
+        if named.contains(&new) || same_number.any(|r| canonical_id(&r.call_sign) != new) {
+            continue;
+        }
+        c.call_sign = first.call_sign.clone();
+        renamed.insert(old, new);
     }
     // Two numbers may now share one station: keep one copy of each programme.
     let mut seen = HashSet::new();

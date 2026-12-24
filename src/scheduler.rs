@@ -49,7 +49,7 @@
 //! merges are stored and written in one batch when the tick finishes.
 
 use jiff::{SignedDuration, Timestamp};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -203,6 +203,8 @@ pub struct Scheduler {
     status: Arc<SchedulerStatus>,
     /// Counters for `/metrics`; `None` in tests that do not need them.
     metrics: Option<Arc<Metrics>>,
+    /// See [`Scheduler::with_companions`].
+    companions: Option<HashMap<String, HashSet<String>>>,
 }
 
 /// What the scheduler has observed, shared (behind an `Arc`) with the HTTP
@@ -361,12 +363,21 @@ impl Scheduler {
             clock,
             status: Arc::new(SchedulerStatus::default()),
             metrics: None,
+            companions: None,
         }
     }
 
     /// Count dropped events in `metrics` from now on.
     pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = Some(metrics);
+        self
+    }
+
+    /// Which lineups share a source with each lineup. A provider that
+    /// borrows channel ids then only borrows from those, never from a lineup
+    /// of some other place. Without this, from every lineup.
+    pub fn with_companions(mut self, companions: HashMap<String, HashSet<String>>) -> Self {
+        self.companions = Some(companions);
         self
     }
 
@@ -460,7 +471,7 @@ impl Scheduler {
                         Delivery::Windows => w..w + WINDOW,
                         Delivery::Snapshot => span(&parsed.observations, now),
                     };
-                    let done = match self.align_channels(&p.id, &mut parsed).await {
+                    let done = match self.align_channels(&p.id, &lineup.name, &mut parsed).await {
                         Ok(()) => {
                             ingest
                                 .window(&p.id, &lineup.name, covered.clone(), &parsed, now)
@@ -502,6 +513,7 @@ impl Scheduler {
     async fn align_channels(
         &self,
         provider: &ProviderId,
+        lineup: &str,
         parsed: &mut ParsedWindow,
     ) -> anyhow::Result<()> {
         if !self.fetch.borrows_channel_ids(provider) {
@@ -512,7 +524,12 @@ impl Scheduler {
             if self.fetch.borrows_channel_ids(&p.id) {
                 continue;
             }
-            for l in &p.lineups {
+            let shared = |l: &&LineupCfg| {
+                self.companions
+                    .as_ref()
+                    .is_none_or(|c| c.get(lineup).is_some_and(|s| s.contains(&l.name)))
+            };
+            for l in p.lineups.iter().filter(shared) {
                 reference.extend(self.store.provider_channels_list(&p.id, &l.name).await?);
             }
         }
