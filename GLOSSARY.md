@@ -51,8 +51,16 @@ _Avoid_: Region, market
 ### Fetching
 
 **Window**:
-A fixed six-hour span of time that a provider is asked for in one request. The scheduler works through windows nearest-first.
+A fixed six-hour span of time that Gracenote is asked for in one request. The scheduler works through windows nearest-first.
 _Avoid_: Slice, chunk, page
+
+**Snapshot**:
+A provider's whole guide in one response (HDHomeRun), downloaded about once a day instead of window by window.
+_Avoid_: Dump, full fetch
+
+**Borrowed channel ids**:
+A provider whose channel names are not authoritative takes the canonical ids of the other providers' channels with the same number.
+_Avoid_: Aliasing, remapping
 
 **Tick**:
 One pass of the scheduler over every window that is due.

@@ -56,20 +56,29 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::channels::align::align;
 use crate::clock::Clock;
 use crate::config::{LineupCfg, MAX_HORIZON_DAYS, Weights};
 use crate::fetch::FetchLayer;
-use crate::ingest::WindowIngest;
+use crate::ingest::{WindowIngest, WindowIngested};
 use crate::ledger::{
     self, Attempt, Classified, Decision, LineupRun, Reliability, SavedWindow, Tally, WindowWrite,
 };
 use crate::metrics::Metrics;
-use crate::model::ProviderId;
+use crate::model::{Observation, ProviderId};
+use crate::provider::{Delivery, ParsedWindow, ProviderChannel};
 use crate::score::TimelineReport;
 use crate::store::{Store, WindowState};
 
 /// Length of one fetch window (the only `timespan` proven to work).
 pub const WINDOW: SignedDuration = SignedDuration::from_hours(6);
+
+/// The key a snapshot guide's state and raw responses are stored under, in
+/// place of a window start. Far in the future, so the janitor (which drops
+/// state of windows that are long over) keeps it.
+pub fn snapshot_key() -> Timestamp {
+    Timestamp::from_second(253_370_764_800).expect("year 9999 is in range")
+}
 
 /// A provider the scheduler drives, and the lineups configured for it.
 #[derive(Debug, Clone)]
@@ -296,6 +305,14 @@ impl SchedulerStatus {
     }
 }
 
+/// From the first start to the last end of a response: what a snapshot
+/// covered. Empty (at `now`) when it holds no programmes.
+fn span(observations: &[Observation], now: Timestamp) -> std::ops::Range<Timestamp> {
+    let start = observations.iter().map(|o| o.start).min().unwrap_or(now);
+    let end = observations.iter().map(|o| o.end).max().unwrap_or(start);
+    start..end
+}
+
 /// Start of the 6-hour grid window containing `t`.
 pub fn window_floor(t: Timestamp) -> Timestamp {
     let len = WINDOW.as_secs();
@@ -433,21 +450,35 @@ impl Scheduler {
             let now = self.clock.now();
             let attempt = match ledger::classify(outcome) {
                 Classified::Settled(attempt) => attempt,
-                Classified::Usable { parsed, fresh } => {
+                Classified::Usable { mut parsed, fresh } => {
                     if fresh && let Some(m) = &self.metrics {
                         // Only fresh responses: a cached answer was counted
                         // when it was fetched, and would be counted again.
                         m.dropped(&parsed.dropped);
                     }
-                    let done = ingest
-                        .window(&p.id, &lineup.name, w..w + WINDOW, &parsed, now)
-                        .await;
+                    let covered = match self.fetch.delivery(&p.id) {
+                        Delivery::Windows => w..w + WINDOW,
+                        Delivery::Snapshot => span(&parsed.observations, now),
+                    };
+                    let done = match self.align_channels(&p.id, &mut parsed).await {
+                        Ok(()) => {
+                            ingest
+                                .window(&p.id, &lineup.name, covered.clone(), &parsed, now)
+                                .await
+                        }
+                        // Without the other providers' channels the ids would
+                        // be wrong, so nothing is stored; retried later.
+                        Err(e) => {
+                            tracing::warn!(provider = %p.id.0, error = %format!("{e:#}"), "cannot read provider channels; not storing this response");
+                            WindowIngested::default()
+                        }
+                    };
                     report.slots_inserted += done.stats.inserted;
                     report.slots_updated += done.stats.updated;
                     report.slots_removed += done.stats.removed;
                     report.merge_errors += done.merge_errors;
                     if let Some(integrity) = done.integrity {
-                        self.record_quality(p, lineup, w, now, integrity, &mut report);
+                        self.record_quality(p, lineup, covered.start, now, integrity, &mut report);
                     }
                     let (integrity, stored) = (done.integrity, done.stored);
                     Attempt::Answered {
@@ -464,6 +495,29 @@ impl Scheduler {
         report.channels_seen = ingest.finish().await;
         self.status.record_tick(self.clock.now(), report.clone());
         report
+    }
+
+    /// Give a borrowing provider's channels the ids of the authoritative
+    /// providers' channels. A no-op for authoritative providers.
+    async fn align_channels(
+        &self,
+        provider: &ProviderId,
+        parsed: &mut ParsedWindow,
+    ) -> anyhow::Result<()> {
+        if !self.fetch.borrows_channel_ids(provider) {
+            return Ok(());
+        }
+        let mut reference: Vec<ProviderChannel> = Vec::new();
+        for p in &self.providers {
+            if self.fetch.borrows_channel_ids(&p.id) {
+                continue;
+            }
+            for l in &p.lineups {
+                reference.extend(self.store.provider_channels_list(&p.id, &l.name).await?);
+            }
+        }
+        align(parsed, &reference);
+        Ok(())
     }
 
     /// Carry out what the ledger decided for one window: the lineup's
@@ -513,7 +567,14 @@ impl Scheduler {
         };
         let mut due = Vec::new();
         for (pi, p) in self.providers.iter().enumerate() {
+            let delivery = self.fetch.delivery(&p.id);
             for (li, lineup) in p.lineups.iter().enumerate() {
+                if delivery == Delivery::Snapshot {
+                    if self.snapshot_due(p, lineup, now).await {
+                        due.push((snapshot_key(), pi, li));
+                    }
+                    continue;
+                }
                 let states = match self
                     .store
                     .window_state_range(&p.id, &lineup.name, first, last + WINDOW)
@@ -533,17 +594,7 @@ impl Scheduler {
                     // Times in the future mean the clock jumped backwards
                     // (or was wrong when they were written): store them
                     // clamped to now (see `ledger::clamp_future`).
-                    if let Some(fixed) = ledger::clamp_future(&st, now) {
-                        tracing::warn!(provider = %p.id.0, lineup = %lineup.name, window = %st.window_start, "window state lies in the future; treating it as now");
-                        if let Err(e) = self
-                            .store
-                            .window_state_put(&p.id, &lineup.name, &fixed)
-                            .await
-                        {
-                            tracing::warn!(provider = %p.id.0, error = %format!("{e:#}"), "cannot save window state");
-                        }
-                        st = fixed;
-                    }
+                    st = self.clamp_saved(p, lineup, st, now).await;
                     by_start.insert(st.window_start, st);
                 }
                 for &w in &windows {
@@ -554,8 +605,59 @@ impl Scheduler {
             }
         }
         // Nearest first; the sort is stable, so provider/lineup order holds.
-        due.sort_by_key(|&(w, _, _)| w);
+        // A snapshot sorts with the current window, after it for a provider
+        // that borrows channel ids: on a first start the providers it borrows
+        // from have then stored their channels already.
+        let current = window_floor(now);
+        due.sort_by_key(|&(w, pi, _)| {
+            let borrows = self.fetch.borrows_channel_ids(&self.providers[pi].id);
+            (if w == snapshot_key() { current } else { w }, borrows)
+        });
         due
+    }
+
+    /// Whether a snapshot provider's lineup is due. A state that cannot be
+    /// read means "not now", as for windows.
+    async fn snapshot_due(&self, p: &ProviderRef, lineup: &LineupCfg, now: Timestamp) -> bool {
+        match self
+            .store
+            .window_state_get(&p.id, &lineup.name, snapshot_key())
+            .await
+        {
+            Ok(None) => true,
+            Ok(Some(st)) => {
+                let st = self.clamp_saved(p, lineup, st, now).await;
+                ledger::is_snapshot_due(now, Some(&st))
+            }
+            Err(e) => {
+                tracing::warn!(provider = %p.id.0, lineup = %lineup.name, error = %format!("{e:#}"), "cannot read window state; not fetching this lineup");
+                false
+            }
+        }
+    }
+
+    /// Times in the future mean the clock jumped backwards (or was wrong
+    /// when they were written): store them clamped to now (see
+    /// `ledger::clamp_future`).
+    async fn clamp_saved(
+        &self,
+        p: &ProviderRef,
+        lineup: &LineupCfg,
+        st: WindowState,
+        now: Timestamp,
+    ) -> WindowState {
+        let Some(fixed) = ledger::clamp_future(&st, now) else {
+            return st;
+        };
+        tracing::warn!(provider = %p.id.0, lineup = %lineup.name, window = %st.window_start, "window state lies in the future; treating it as now");
+        if let Err(e) = self
+            .store
+            .window_state_put(&p.id, &lineup.name, &fixed)
+            .await
+        {
+            tracing::warn!(provider = %p.id.0, error = %format!("{e:#}"), "cannot save window state");
+        }
+        fixed
     }
 
     /// Remember the response's gap/overlap check for `/status`. Gaps or

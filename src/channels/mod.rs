@@ -3,6 +3,7 @@
 //! remembered when the source is down, and how it is matched to a guide
 //! provider's channels.
 
+pub mod align;
 pub mod hdhomerun;
 pub mod matching;
 

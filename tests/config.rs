@@ -85,7 +85,7 @@ freshness = 0.5
     let c = Config::load(&HashMap::new(), Some(toml)).unwrap();
     assert_eq!(c.retention.images_days, 2);
     assert_eq!(c.retention.raw_days, 7);
-    assert_eq!(c.providers[0].daily_budget, 100);
+    assert_eq!(c.providers[0].budget(), 100);
     assert_eq!(c.providers[0].lineups[0].lineup_id, "USA-X");
     assert!(c.sources[0].include_unmatched);
     assert!(matches!(c.sources[0].kind, SourceKind::HdHomeRun { .. }));
@@ -407,4 +407,31 @@ fn horizon_arithmetic_never_panics_for_any_value() {
     assert!(horizon_windows(now, u32::MAX).len() <= 57);
     assert!(horizon_windows(now, 4_000_000_000).len() <= 57);
     assert!(horizon_windows(Timestamp::MAX, 7).len() <= 57);
+}
+
+#[test]
+fn an_hdhomerun_provider_needs_a_tuner_and_one_lineup() {
+    let base = "[[providers]]\nkind=\"hdhomerun\"\nname=\"hd\"\n";
+    let device = "device_url=\"http://192.168.1.50\"\n";
+    let lineup = |n: &str| format!("[[providers.lineups]]\nname=\"{n}\"\n");
+    let load = |t: String| Config::load(&Default::default(), Some(&t));
+
+    let c = load(format!("{base}{device}{}", lineup("tuner"))).unwrap();
+    assert_eq!(c.providers[0].budget(), 24);
+
+    for (text, want) in [
+        (format!("{base}{}", lineup("a")), "device_url"),
+        (format!("{base}{device}"), "exactly one lineup"),
+        (
+            format!("{base}{device}{}{}", lineup("a"), lineup("b")),
+            "exactly one lineup",
+        ),
+        (
+            format!("{base}device_url=\"ftp://x\"\n{}", lineup("a")),
+            "device_url",
+        ),
+    ] {
+        let err = load(text.clone()).unwrap_err().to_string();
+        assert!(err.contains(want), "{text}: {err}");
+    }
 }

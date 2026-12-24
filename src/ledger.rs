@@ -110,6 +110,34 @@ pub fn is_due(window_start: Timestamp, now: Timestamp, state: Option<&WindowStat
     }
 }
 
+/// Shortest time between two successful downloads of a snapshot guide.
+pub const SNAPSHOT_MIN_REFRESH: SignedDuration = SignedDuration::from_hours(20);
+/// How much longer than that the wait may be.
+pub const SNAPSHOT_SPREAD: SignedDuration = SignedDuration::from_hours(8);
+
+/// Whether a snapshot guide (`Delivery::Snapshot`) should be downloaded now:
+/// as [`is_due`], but 20 to 28 hours after the last success. SiliconDust asks
+/// clients not to download at a fixed time of day; the spread is derived from
+/// the last success, so it differs from day to day yet every tick agrees.
+pub fn is_snapshot_due(now: Timestamp, state: Option<&WindowState>) -> bool {
+    let Some(state) = state else {
+        return true;
+    };
+    if state.last_failure == Some(WindowFailure::MergeFailed)
+        && now - state.last_attempt.min(now) < MERGE_RETRY_FLOOR
+    {
+        return false;
+    }
+    let Some(last) = state.last_success else {
+        return true;
+    };
+    // A large odd multiplier scatters neighbouring seconds over the spread.
+    let spread = last.as_second().unsigned_abs().wrapping_mul(2_654_435_761)
+        % SNAPSHOT_SPREAD.as_secs().unsigned_abs();
+    let wait = SNAPSHOT_MIN_REFRESH + SignedDuration::from_secs(spread.cast_signed());
+    now - last.min(now) >= wait
+}
+
 /// A copy of `state` with every time that lies after `now` set to `now`,
 /// or `None` when nothing lies in the future. The scheduler stores the
 /// corrected row: left alone, such a window would not be refreshed until

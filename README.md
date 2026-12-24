@@ -109,6 +109,35 @@ Notes about the image:
 - `docker stop` sends SIGTERM; Patina finishes the guide window it is merging
   and exits with code 0. Allow up to 90 seconds (the Helm chart sets this).
 
+### Second provider: your HDHomeRun
+
+SiliconDust, which makes the HDHomeRun, serves a free guide for the channels
+your tuner receives
+([their documentation](https://info.hdhomerun.com/info/dvr:xmltv); a few days
+without a subscription). Add it so the near days keep filling when Gracenote's
+page does not answer:
+
+```toml
+[[providers]]
+kind = "hdhomerun"
+name = "hdhomerun"
+device_url = "http://192.168.1.50"   # your tuner
+
+[[providers.lineups]]
+name = "tuner"
+
+[[sources]]
+kind = "hdhomerun"
+url = "http://192.168.1.50"
+lineups = ["home", "tuner"]          # both, so both guides fill one channel
+```
+
+Channels are lined up by number: where Gracenote has the same number, its call
+sign and id are used, so existing Jellyfin mappings stay. Forum reports say
+SiliconDust's data also comes from Gracenote, so treat it as protection against
+outages, not as a second opinion on the listings. Details:
+[`docs/operations.md`](docs/operations.md#the-hdhomerun-provider).
+
 ## Container image
 
 Registry path: `ghcr.io/cyberglitchlabs/patina`
@@ -156,10 +185,12 @@ the setting. The full annotated file is
 
 Structured settings exist only in the TOML file:
 
-- `[[providers]]`: `kind` (`gracenote`), `name`, `daily_budget` (hard cap on
-  requests per day, default 150), optional `base_url` (testing only), and one or
-  more `[[providers.lineups]]` with `name`, `lineup_id`, `postal_code`,
-  `country`.
+- `[[providers]]`: `kind` (`gracenote` or `hdhomerun`), `name`, `daily_budget`
+  (hard cap on requests per day; default 150, or 24 for `hdhomerun`), optional
+  `base_url` (testing only). `gracenote` takes one or more
+  `[[providers.lineups]]` with `name`, `lineup_id`, `postal_code`, `country`.
+  `hdhomerun` takes `device_url` (the tuner) and exactly one lineup with only a
+  `name`.
 - `[[sources]]`: where your channel list comes from. `kind = "hdhomerun"` with
   the tuner `url`, or `kind = "static"` with a hand-written
   `[[sources.channels]]` list; plus `lineups = [...]` (names from

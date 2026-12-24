@@ -25,8 +25,8 @@ use crate::channels::{
     StaticSource, TunerChannel,
 };
 use crate::clock::Clock;
-use crate::config::{Config, SourceCfg, SourceKind};
-use crate::model::{CanonicalChannel, ChannelId, MasterSlot, ProviderId};
+use crate::config::{Config, ProviderKind, SourceCfg, SourceKind};
+use crate::model::{CanonicalChannel, ChannelId, MasterSlot, ProviderId, canonical_id};
 use crate::provider::ProviderChannel;
 use crate::store::Store;
 use crate::xmltv;
@@ -94,14 +94,21 @@ pub fn feed_sources_from_config(
                 },
                 SourceKind::Static { channels } => Arc::new(StaticSource::from_config(channels)),
             };
-            let lineups = cfg
-                .lineups
-                .iter()
+            // Providers with authoritative channel names come first: their
+            // channels win (see `provider_channels`).
+            let mut ordered: Vec<&String> = cfg.lineups.iter().collect();
+            ordered.sort_by_key(|l| {
+                config.providers.iter().any(|p| {
+                    p.kind == ProviderKind::Hdhomerun && p.lineups.iter().any(|pl| pl.name == **l)
+                })
+            });
+            let lineups = ordered
+                .into_iter()
                 .filter_map(|l| {
                     config
                         .providers
                         .iter()
-                        .find(|p| p.lineups.iter().any(|pl| pl.name == *l))
+                        .find(|p| p.lineups.iter().any(|pl| pl.name == **l))
                         .map(|p| (ProviderId(p.name.clone()), l.clone()))
                 })
                 .collect();
@@ -437,17 +444,32 @@ impl Feeds {
 
     /// Provider channels of all the source's lineups, one per provider
     /// channel id (a station listed in two lineups must not look ambiguous).
+    /// A later provider only adds channels whose number and canonical id no
+    /// earlier provider lists: two guides for one station are not two
+    /// stations.
     async fn provider_channels(
         &self,
         spec: &FeedSourceSpec,
     ) -> Result<Vec<ProviderChannel>, String> {
         let mut out: Vec<ProviderChannel> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
+        // Numbers and ids listed by the providers before the current one.
+        let mut numbers: HashSet<String> = HashSet::new();
+        let mut ids: HashSet<ChannelId> = HashSet::new();
+        let mut current: Option<&ProviderId> = None;
         for (provider, lineup) in &spec.lineups {
+            if current.is_some_and(|c| c != provider) {
+                numbers.extend(out.iter().map(|c| c.number.trim().to_string()));
+                ids.extend(out.iter().map(|c| canonical_id(&c.call_sign)));
+            }
+            current = Some(provider);
             match self.store.provider_channels_list(provider, lineup).await {
                 Ok(list) => {
                     for c in list {
-                        if seen.insert(c.provider_channel_id.clone()) {
+                        if !numbers.contains(c.number.trim())
+                            && !ids.contains(&canonical_id(&c.call_sign))
+                            && seen.insert(c.provider_channel_id.clone())
+                        {
                             out.push(c);
                         }
                     }
