@@ -248,11 +248,16 @@ impl Drop for FakeHdHomeRun {
 /// The tuner (`discover.json`, `lineup.json`) and SiliconDust's API, which
 /// answers gzipped and only to the right `DeviceAuth`.
 async fn fake_hdhomerun() -> FakeHdHomeRun {
+    fake_hdhomerun_until("20261031220000").await
+}
+
+/// Its programme on 2.1 runs from 21:00 to `stop`.
+async fn fake_hdhomerun_until(stop: &str) -> FakeHdHomeRun {
     let guide = document(&format!(
         "{}{}{}{}",
         channel_xml("US1", "2.1", "KTCAX"),
         channel_xml("US2", "99.1", "WONLY"),
-        programme_xml("US1", "20261031210000", "20261031220000", "Tuner Show"),
+        programme_xml("US1", "20261031210000", stop, "Tuner Show"),
         programme_xml("US2", "20261031210000", "20261031220000", "Only Here"),
     ));
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
@@ -307,11 +312,21 @@ async fn start_with(
     clock: Arc<FakeClock>,
     extra: &str,
 ) -> App {
+    start_on("sqlite::memory:", gracenote, tuner, clock, extra).await
+}
+
+async fn start_on(
+    database_url: &str,
+    gracenote: &FakeProvider,
+    tuner: &FakeHdHomeRun,
+    clock: Arc<FakeClock>,
+    extra: &str,
+) -> App {
     // The tuner lineup is listed first on purpose: Gracenote's channels must
     // still win.
     let text = format!(
         r#"
-database_url = "sqlite::memory:"
+database_url = "{database_url}"
 
 [[providers]]
 kind = "hdhomerun"
@@ -347,10 +362,11 @@ lineups = ["tuner", "ota"]
 }
 
 async fn feed(app: &App) -> String {
-    let req = Request::builder()
-        .uri("/xmltv/all.xml")
-        .body(Body::empty())
-        .unwrap();
+    get_text(app, "/xmltv/all.xml").await
+}
+
+async fn get_text(app: &App, uri: &str) -> String {
+    let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
     let resp = app.router.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = resp.into_body().collect().await.unwrap().to_bytes();
@@ -473,4 +489,58 @@ async fn an_exclusive_channel_shows_only_the_tuner_guide() {
     clock.advance(Duration::from_secs(12 * 3600));
     app.scheduler.tick().await;
     assert_eq!(unaired_observers(&app).await, ["hdhomerun"]);
+}
+
+/// `guide_check` of `/status`, and the metric.
+async fn guide_check(app: &App) -> (serde_json::Value, String) {
+    let status: serde_json::Value = serde_json::from_str(&get_text(app, "/status").await).unwrap();
+    let metrics = get_text(app, "/metrics").await;
+    let gauge = metrics
+        .lines()
+        .find_map(|l| l.strip_prefix("patina_guide_disagreeing_channels "))
+        .unwrap()
+        .to_owned();
+    (status["guide_check"].clone(), gauge)
+}
+
+#[tokio::test]
+async fn a_channel_the_guides_never_agree_on_is_reported() {
+    let gracenote = FakeProvider::start().await;
+    gracenote.set_default(Behavior::ok_shifted());
+    let tuner = fake_hdhomerun_until("20261101210000").await;
+    let dir = tempfile::tempdir().unwrap();
+    let db = format!("sqlite://{}/p.db?mode=rwc", dir.path().display());
+    let clock = Arc::new(FakeClock::new(now0()));
+    let app = start_on(&db, &gracenote, &tuner, clock.clone(), "").await;
+    assert_eq!(
+        guide_check(&app).await,
+        (serde_json::Value::Null, "0".into())
+    );
+
+    app.scheduler.tick().await;
+    let (check, gauge) = guide_check(&app).await;
+    assert_eq!(check["channels_compared"], 1, "{check}");
+    let channel = &check["channels"][0];
+    assert_eq!(channel["number"], "2.1");
+    assert_eq!(channel["id"], "KTCADT.us");
+    assert_eq!(channel["agreement_pct"], 0.0);
+    assert!(channel["exclusive_to"].is_null());
+    let titles = &channel["examples"][0]["titles"];
+    assert_eq!(titles["hdhomerun"], "Tuner Show");
+    assert!(titles["gracenote"].is_string(), "{check}");
+    assert_eq!(gauge, "1");
+    drop(app);
+
+    // After a restart it is there again without any request, and giving the
+    // channel to one provider keeps it listed but no longer counts it.
+    let requests = gracenote.request_count();
+    let exclusive = r#"exclusive_channels = ["2.1"]"#;
+    let app = start_on(&db, &gracenote, &tuner, clock, exclusive).await;
+    app.scheduler.tick().await;
+    let (check, gauge) = guide_check(&app).await;
+    assert_eq!(check["channels"][0]["number"], "2.1", "{check}");
+    assert_eq!(check["channels"][0]["exclusive_to"], "hdhomerun");
+    assert_eq!(gauge, "0");
+    assert_eq!(gracenote.request_count(), requests);
+    assert_eq!(tuner.downloads.load(Ordering::SeqCst), 1);
 }

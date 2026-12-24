@@ -229,6 +229,8 @@ those and does nothing for the rest of the horizon.
   station, so another number carrying the same station changes with it. While
   HDHomeRun is down, such a station runs out of listings. A number HDHomeRun
   does not list is left alone.
+- **Finding wrong channels:** see
+  [Channels the guides disagree on](#channels-the-guides-disagree-on).
 - **If HDHomeRun was downloaded before Gracenote ever answered** (a first start
   during a Gracenote outage), its programmes sit under its own ids until the
   next daily download.
@@ -237,6 +239,41 @@ those and does nothing for the rest of the horizon.
 - **To check it works:** `/status` lists the `hdhomerun` provider with a
   successful fetch and one request used, and the source's matched channel
   count does not drop.
+
+### Channels the guides disagree on
+
+When a guide lists another station's programmes on a channel, the two guides
+never show the same title there. Patina compares the guides as each provider
+sent them after every tick that fetched something, and once after a start. It
+sends no extra requests and changes nothing in the guide.
+
+`guide_check` in `/status` lists each channel where both guides cover at least
+12 hours and show the same title less than 10 % of that time:
+
+```json
+{ "number": "5.1", "id": "WAAADT.us", "compared_hours": 47.5,
+  "agreement_pct": 0.0, "exclusive_to": null,
+  "examples": [{ "from": "2026-11-01T18:00:00Z", "until": "2026-11-01T19:00:00Z",
+                 "titles": { "gracenote": "Jewelry Clearance",
+                             "hdhomerun": "Police Stories" } }] }
+```
+
+Tune to the channel during an example (times are UTC) to see which guide is
+right:
+
+- **HDHomeRun is right:** add the number to `exclusive_channels`.
+- **Gracenote is right, or HDHomeRun only has a generic title** such as
+  "Infomercials": nothing to do, Gracenote's listing is what you see. The
+  channel stays on the list.
+
+A channel in `exclusive_channels` is still compared, with `exclusive_to` set.
+Once it disappears from the list while `channels_compared` is not 0, the guides
+agree again and the setting may no longer be needed.
+
+A newly found channel also logs one warning, repeated after a restart, and
+`patina_guide_disagreeing_channels` counts the ones not in
+`exclusive_channels`. The comparison needs raw responses from the last 48 hours,
+so a small `disk_cap_bytes` can leave it empty.
 
 ## Channel matching and the overrides file
 
@@ -534,6 +571,7 @@ UTC RFC 3339 strings.
 | `guide.channels_with_data` | Channels with at least one programme that has not ended |
 | `guide.coverage_pct` | Share of matched channels (all sources, de-duplicated) that have such a programme |
 | `guide.slots_total` | Programmes in the master guide |
+| `guide_check` | Channels on which the providers' guides never agree, with examples: see [Channels the guides disagree on](#channels-the-guides-disagree-on). `null` until two guides were compared |
 | `scheduler.last_tick_at` | When the last scheduler pass ran |
 | `scheduler.last_tick` | That pass in numbers: `windows_due`, `fetched`, `from_cache`, `failed`, `parse_failed`, `skipped_budget`, `skipped_circuit`, `skipped_backoff` (our own backoff, or a 429 just now), `skipped_bad_window`, `bad_window`, `halted` (lineup on hold), `skipped_store` (not sent: database error), `slots_inserted`, `slots_updated`, `slots_removed`, `channels_seen`, `merge_errors`, `cancelled` |
 | `janitor` | `null` until the first run finishes, then `last_run`, `deleted` per category (`raw`, `programmes`, `images`, `history`, `state`, `disk`), `size_before`, `size_after`, `errors` |
@@ -572,6 +610,7 @@ words):
 | `patina_circuit_open` | gauge | `provider` | 1 when open or half-open |
 | `patina_guide_horizon_seconds` | gauge | none | Seconds until the newest programme ends |
 | `patina_guide_coverage_ratio` | gauge | none | Share of matched channels with a current or future programme, 0 to 1 |
+| `patina_guide_disagreeing_channels` | gauge | none | Channels on which the guides never agree, without those in `exclusive_channels` |
 | `patina_slots_total` | gauge | none | Programmes in the master guide |
 | `patina_janitor_deleted_total` | counter | `category` | Rows or files the janitor deleted |
 | `patina_merge_dropped_total` | counter | `reason` | Provider events the parser discarded (`invalid_time`, `missing_title`, `duplicate`) |
@@ -649,6 +688,15 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "Under 80% of matched channels have guide data"
+
+      - alert: PatinaGuidesDisagree
+        # More channels than a day ago. Some channels always disagree, so the
+        # number itself is no reason to act.
+        expr: delta(patina_guide_disagreeing_channels[1d]) >= 1
+        for: 1h
+        labels: {severity: info}
+        annotations:
+          summary: "Patina's guides disagree on another channel; see guide_check in /status"
 
       # --- Wanted, but not possible yet --------------------------------------
       # store not ok:        requires a future metric. /status has store.ok;

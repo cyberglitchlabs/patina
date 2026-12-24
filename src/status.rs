@@ -19,6 +19,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::clock::Clock;
+use crate::disagree::GuideCheck;
 use crate::feeds::{Feeds, SourceMatch};
 use crate::fetch::{CircuitState, FetchLayer};
 use crate::janitor::ReportSink;
@@ -62,6 +63,12 @@ pub const ADMIN_STATS_TTL: Duration = Duration::from_secs(15);
 ///                 "stale": false, "loaded_at": "...", "error": null }],
 ///   "guide": { "horizon_hours": 167.5, "newest_slot_end": "...",
 ///              "channels_with_data": 88, "coverage_pct": 100.0, "slots_total": 9000 },
+///   "guide_check": null,                    // null until two guides were compared, then:
+///              // { "checked_at": "...", "channels_compared": 80, "channels": [
+///              //   { "number": "5.1", "id": "WAAADT.us", "compared_hours": 47.5,
+///              //     "agreement_pct": 0.0, "exclusive_to": null, "examples": [
+///              //       { "from": "...", "until": "...", "titles": {
+///              //         "gracenote": "...", "hdhomerun": "..." } }] }] }
 ///   "scheduler": { "last_tick_at": "...", "last_tick": { ...counts... } },
 ///   "janitor": null                          // null until the first janitor run, then:
 ///              // { "last_run": "...", "deleted": { "raw": 0, "programmes": 0, "images": 0,
@@ -81,6 +88,8 @@ pub struct Status {
     pub providers: Vec<ProviderStatus>,
     pub sources: Vec<SourceStatus>,
     pub guide: GuideStatus,
+    /// Channels on which the providers' guides never agree.
+    pub guide_check: Option<GuideCheck>,
     pub scheduler: SchedulerSection,
     /// `null` until the janitor has finished its first run (see
     /// `JanitorReport::to_status`).
@@ -458,6 +467,7 @@ impl Admin {
             providers,
             sources,
             guide,
+            guide_check: snapshot.guide_check,
             scheduler: SchedulerSection {
                 last_tick_at: last.as_ref().map(|(at, _)| *at),
                 last_tick: last.as_ref().map(|(_, r)| TickSummary::from(r)),
@@ -579,6 +589,10 @@ impl Admin {
                     .set_source_channels(&m.name, m.matched.len(), m.unmatched);
             }
         }
+        let check = self.deps.scheduler.snapshot(now).guide_check;
+        self.deps
+            .metrics
+            .set_disagreeing_channels(check.map_or(0, |c| c.open().count()));
         self.deps.metrics.render()
     }
 }
