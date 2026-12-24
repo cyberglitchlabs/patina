@@ -42,7 +42,7 @@
 //! for everything that goes through it.
 
 use jiff::{SignedDuration, Timestamp};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -299,6 +299,12 @@ impl WindowIngest {
             accuracy_loaded,
             channels_seen: BTreeSet::new(),
         }
+    }
+
+    /// The providers that only fill gaps next to the others (see `merge`).
+    pub fn with_fallbacks(mut self, fallbacks: HashSet<ProviderId>) -> Self {
+        self.scorer = self.scorer.with_fallbacks(fallbacks);
+        self
     }
 
     /// Put one clean response into the master guide, in this order: store

@@ -19,7 +19,7 @@
 //! know nothing about should neither win nor lose because of that.
 
 use jiff::{SignedDuration, Timestamp};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -134,7 +134,7 @@ fn secs(t: Timestamp) -> i128 {
 
 /// A title reduced to lowercase words of letters and digits, so "The News!"
 /// and "the  news" compare equal.
-fn normalize_title(title: &str) -> String {
+pub(crate) fn normalize_title(title: &str) -> String {
     title
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -402,9 +402,16 @@ pub struct WeightedScorer {
     /// Weights in `SIGNAL_NAMES` order, already scaled so the largest is 1.
     weights: [f64; 7],
     accuracy: Arc<dyn AccuracySource>,
+    /// Providers that only fill gaps (see `merge`).
+    fallbacks: HashSet<ProviderId>,
 }
 
 impl WeightedScorer {
+    pub fn with_fallbacks(mut self, fallbacks: HashSet<ProviderId>) -> Self {
+        self.fallbacks = fallbacks;
+        self
+    }
+
     /// `weights` normally come from validated config. As a safety net, a
     /// negative or non-finite weight is treated as 0, and an all-zero set
     /// falls back to the defaults.
@@ -431,12 +438,17 @@ impl WeightedScorer {
         // even for absurd weights like 1e308 (whose plain sum is infinity).
         WeightedScorer {
             weights: ws.map(|w| w / max),
+            fallbacks: HashSet::new(),
             accuracy,
         }
     }
 }
 
 impl Scorer for WeightedScorer {
+    fn is_fallback(&self, provider: &ProviderId) -> bool {
+        self.fallbacks.contains(provider)
+    }
+
     /// score = sum(weight * signal) / sum(weight), so it stays in 0..1 for
     /// any weights; with the defaults (which add up to 1) it is simply the
     /// weighted sum. The breakdown holds the unweighted signal values.
