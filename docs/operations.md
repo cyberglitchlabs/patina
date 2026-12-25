@@ -658,15 +658,14 @@ groups:
           summary: "Provider {{ $labels.provider }} has used over 90% of today's request budget"
 
       - alert: PatinaNoSuccessfulFetch
-        # Counter-based stand-in for "last success timestamp", which does not
-        # exist as a metric. Cache hits do not count: only real good responses.
-        # Needs 12 h of history, so it stays quiet for the first 12 h after
-        # the series first appears.
-        expr: increase(patina_provider_requests_total{outcome="ok"}[12h]) == 0
-        for: 5m
+        # Cache hits do not count: only real good responses. The long `for`
+        # is for the hdhomerun provider, which downloads once every 20 to 28
+        # hours, and keeps the alert quiet after a restart.
+        expr: sum by (provider) (increase(patina_provider_requests_total{outcome="ok"}[1h])) == 0
+        for: 36h
         labels: {severity: warning}
         annotations:
-          summary: "No successful fetch from {{ $labels.provider }} in 12 hours"
+          summary: "No successful fetch from {{ $labels.provider }} in 36 hours"
 
       - alert: PatinaProviderSuccessRateLow
         # Derived from the counters: good responses over all requests that were
@@ -732,12 +731,6 @@ groups:
         annotations:
           summary: "Prometheus gets no metrics from Patina"
 ```
-
-Notes: `PatinaNoSuccessfulFetch` and `PatinaProviderSuccessRateLow` use the
-counters, so an idle but healthy instance (nothing due for 12 h) can in theory
-trigger the first. With the default refresh rules (nearest windows every 3 h)
-that does not happen in practice; if it does, your budget or circuit is the
-reason and the other alerts will say which.
 
 ## Troubleshooting
 
