@@ -5,6 +5,7 @@ pub mod auth;
 pub mod channels;
 pub mod clock;
 pub mod config;
+pub mod disagree;
 pub mod feeds;
 pub mod fetch;
 pub mod healthcheck;

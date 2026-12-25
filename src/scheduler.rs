@@ -59,6 +59,7 @@ use tokio_util::sync::CancellationToken;
 use crate::channels::align::align;
 use crate::clock::Clock;
 use crate::config::{LineupCfg, MAX_HORIZON_DAYS, Weights};
+use crate::disagree::{self, GuideCheck};
 use crate::fetch::FetchLayer;
 use crate::ingest::{WindowIngest, WindowIngested};
 use crate::ledger::{
@@ -228,6 +229,7 @@ struct Observed {
     /// (`ledger::BAD_WINDOW_STREAK_LIMIT`). Here (not on `Scheduler`) so
     /// `/status` can show the active holds.
     lineups: BTreeMap<(ProviderId, String), LineupRun>,
+    guide_check: Option<GuideCheck>,
 }
 
 /// What `/status` shows of the scheduler, all read at the same moment.
@@ -242,6 +244,9 @@ pub struct StatusSnapshot {
     /// (lineup name, hold end), in lineup-name order. Ended holds are left
     /// out even before the next tick forgets them.
     pub holds: BTreeMap<ProviderId, Vec<(String, Timestamp)>>,
+    /// The latest comparison of the providers' guides; `None` while there
+    /// are no two guides to compare.
+    pub guide_check: Option<GuideCheck>,
 }
 
 impl SchedulerStatus {
@@ -270,6 +275,7 @@ impl SchedulerStatus {
             quality: st.quality.clone(),
             last_tick: st.last_tick.clone(),
             holds,
+            guide_check: st.guide_check.clone(),
         }
     }
 
@@ -529,7 +535,107 @@ impl Scheduler {
 
         report.channels_seen = ingest.finish().await;
         self.status.record_tick(self.clock.now(), report.clone());
+        // Also on the first tick after a start, when nothing may be due.
+        let unchecked = self.status.state().guide_check.is_none();
+        if !report.cancelled && (report.fetched > 0 || unchecked) {
+            self.check_guides().await;
+        }
         report
+    }
+
+    /// Compare the stored guides of every provider that borrows channel ids
+    /// with those of the authoritative ones (see `disagree`), and warn about
+    /// channels that newly disagree. Reads only the store: no requests.
+    async fn check_guides(&self) {
+        let now = self.clock.now();
+        let mut check = None;
+        for p in &self.providers {
+            if !self.fetch.borrows_channel_ids(&p.id)
+                || self.fetch.delivery(&p.id) != Delivery::Snapshot
+            {
+                continue;
+            }
+            for lineup in &p.lineups {
+                match self.check_lineup(&p.id, lineup, now).await {
+                    Ok(None) => {}
+                    Ok(Some((compared, channels))) => {
+                        let all = check.get_or_insert_with(|| GuideCheck {
+                            checked_at: now,
+                            channels_compared: 0,
+                            channels: Vec::new(),
+                        });
+                        all.channels_compared += compared;
+                        all.channels.extend(channels);
+                    }
+                    Err(e) => {
+                        tracing::warn!(provider = %p.id.0, error = %format!("{e:#}"), "cannot compare the guides");
+                        return;
+                    }
+                }
+            }
+        }
+        let before = std::mem::replace(&mut self.status.state().guide_check, check.clone());
+        let known: HashSet<&ChannelId> = before
+            .iter()
+            .flat_map(GuideCheck::open)
+            .map(|c| &c.id)
+            .collect();
+        let new: Vec<&str> = check
+            .iter()
+            .flat_map(GuideCheck::open)
+            .filter(|c| !known.contains(&c.id))
+            .map(|c| c.number.as_str())
+            .collect();
+        if !new.is_empty() {
+            tracing::warn!(
+                channels = %new.join(", "),
+                "the guide providers never agree on these channels, so one of them may be wrong; /status shows what each lists"
+            );
+        }
+    }
+
+    /// `None` when this lineup has no recent guide to compare.
+    async fn check_lineup(
+        &self,
+        provider: &ProviderId,
+        lineup: &LineupCfg,
+        now: Timestamp,
+    ) -> anyhow::Result<Option<(usize, Vec<disagree::Disagreement>)>> {
+        let stored = self
+            .fetch
+            .stored(provider, lineup, snapshot_key(), disagree::MAX_AGE)
+            .await;
+        let Some(mut guide) = stored else {
+            return Ok(None);
+        };
+        self.align_channels(provider, &lineup.name, &mut guide)
+            .await?;
+        let owners = self.owners(provider, &guide).await?;
+        // The part of the guide the other providers may have windows for.
+        let covered = span(&guide.observations, now);
+        let from = covered.start.max(now - WINDOW * 8);
+        let until = covered.end.min(horizon_end(now, self.horizon_days));
+
+        let (mut compared, mut channels) = (0, Vec::new());
+        for (id, lineups) in self.reference_lineups(&lineup.name) {
+            let mut reference = Vec::new();
+            for l in lineups {
+                let mut w = window_floor(from);
+                while w < until {
+                    if let Some(parsed) = self.fetch.stored(id, l, w, disagree::MAX_AGE).await {
+                        reference.extend(parsed.observations);
+                    }
+                    w += WINDOW;
+                }
+            }
+            let (n, found) = disagree::compare(&guide, &reference, now);
+            compared += n;
+            channels.extend(found);
+        }
+        for c in &mut channels {
+            c.exclusive_to = owners.get(&c.id).cloned();
+        }
+        Ok(Some((compared, channels)))
     }
 
     /// Give a borrowing provider's channels the ids of the authoritative
@@ -552,20 +658,27 @@ impl Scheduler {
     /// The authoritative providers' channels for one borrowing lineup.
     async fn reference_channels(&self, lineup: &str) -> anyhow::Result<Vec<ProviderChannel>> {
         let mut reference = Vec::new();
-        for p in &self.providers {
-            if self.fetch.borrows_channel_ids(&p.id) {
-                continue;
-            }
-            let shared = |l: &&LineupCfg| {
-                self.companions
-                    .as_ref()
-                    .is_none_or(|c| c.get(lineup).is_some_and(|s| s.contains(&l.name)))
-            };
-            for l in p.lineups.iter().filter(shared) {
-                reference.extend(self.store.provider_channels_list(&p.id, &l.name).await?);
+        for (id, lineups) in self.reference_lineups(lineup) {
+            for l in lineups {
+                reference.extend(self.store.provider_channels_list(id, &l.name).await?);
             }
         }
         Ok(reference)
+    }
+
+    /// The authoritative providers, each with its lineups that share a
+    /// source with one borrowing lineup.
+    fn reference_lineups(&self, lineup: &str) -> Vec<(&ProviderId, Vec<&LineupCfg>)> {
+        let shared = |l: &&LineupCfg| {
+            self.companions
+                .as_ref()
+                .is_none_or(|c| c.get(lineup).is_some_and(|s| s.contains(&l.name)))
+        };
+        self.providers
+            .iter()
+            .filter(|p| !self.fetch.borrows_channel_ids(&p.id))
+            .map(|p| (&p.id, p.lineups.iter().filter(shared).collect()))
+            .collect()
     }
 
     /// The stations that only one provider may list: those at its exclusive

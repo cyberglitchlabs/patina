@@ -542,10 +542,39 @@ impl FetchLayer {
         window_start: Timestamp,
     ) -> Option<ParsedWindow> {
         let pid = entry.provider.id();
+        let parsed = self
+            .stored_window(entry, lineup, window_start, self.cfg.cache_max_age)
+            .await?;
+        tracing::info!(provider = %pid.0, lineup = %lineup.name, window = %window_start, "served window from raw cache");
+        Some(parsed)
+    }
+
+    /// The provider's latest stored answer for a window, if it is younger
+    /// than `max_age`. Never sends a request.
+    pub async fn stored(
+        &self,
+        provider: &ProviderId,
+        lineup: &LineupCfg,
+        window_start: Timestamp,
+        max_age: Duration,
+    ) -> Option<ParsedWindow> {
+        let entry = self.entries.get(provider)?;
+        self.stored_window(entry, lineup, window_start, max_age)
+            .await
+    }
+
+    async fn stored_window(
+        &self,
+        entry: &Entry,
+        lineup: &LineupCfg,
+        window_start: Timestamp,
+        max_age: Duration,
+    ) -> Option<ParsedWindow> {
+        let pid = entry.provider.id();
         let now = self.clock.now();
         let cached = match self
             .store
-            .raw_get_latest(pid, &lineup.name, window_start, self.cfg.cache_max_age, now)
+            .raw_get_latest(pid, &lineup.name, window_start, max_age, now)
             .await
         {
             Ok(c) => c?,
@@ -566,7 +595,6 @@ impl FetchLayer {
             // an old one; then fetch normally.
             return None;
         }
-        tracing::info!(provider = %pid.0, lineup = %lineup.name, window = %window_start, "served window from raw cache");
         Some(parsed)
     }
 

@@ -80,6 +80,10 @@ _Avoid_: Guard, filter, throttle
 Choosing, per slot, which provider's observation wins. Fields the winner lacks are filled from lower-ranked observations.
 _Avoid_: Reconciliation, conflict resolution
 
+**Disagreement**:
+A channel on which two providers' guides never show the same title, so one of them may list another station's programmes. Patina reports it and a person decides.
+_Avoid_: Conflict, mismatch
+
 **Hindsight accuracy**:
 How closely a provider's earlier listing of a slot matched its later listing for the same slot, kept as a running average per provider and channel.
 _Avoid_: Accuracy history, drift

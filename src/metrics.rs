@@ -140,6 +140,7 @@ pub struct Metrics {
     horizon_seconds: Gauge,
     coverage_ratio: Gauge,
     slots_total: IntGauge,
+    disagreeing_channels: IntGauge,
     janitor_deleted: IntCounterVec,
     merge_dropped: IntCounterVec,
     source_channels: IntGaugeVec,
@@ -215,6 +216,14 @@ impl Metrics {
         .expect("valid metric");
         let slots_total = IntGauge::new("patina_slots_total", "Slots in the master guide.")
             .expect("valid metric");
+        let disagreeing_channels = IntGauge::new(
+            "patina_guide_disagreeing_channels",
+            "Channels on which the providers never agree and no provider is set as exclusive.",
+        )
+        .expect("valid metric");
+        registry
+            .register(Box::new(disagreeing_channels.clone()))
+            .expect("register");
         registry
             .register(Box::new(horizon_seconds.clone()))
             .expect("register");
@@ -254,6 +263,7 @@ impl Metrics {
             horizon_seconds,
             coverage_ratio,
             slots_total,
+            disagreeing_channels,
             janitor_deleted,
             merge_dropped,
             source_channels,
@@ -311,6 +321,12 @@ impl Metrics {
         self.coverage_ratio.set(coverage_ratio);
         self.slots_total
             .set(i64::try_from(slots_total).unwrap_or(i64::MAX));
+    }
+
+    /// Mirror the latest guide comparison (called on every scrape).
+    pub fn set_disagreeing_channels(&self, n: usize) {
+        self.disagreeing_channels
+            .set(i64::try_from(n).unwrap_or(i64::MAX));
     }
 
     /// Mirror one source's channel counts (called on every scrape). Only
