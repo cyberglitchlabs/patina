@@ -8,9 +8,10 @@
 //! - **Counters** (`patina_provider_requests_total`, `patina_merge_dropped_total`,
 //!   `patina_janitor_deleted_total`) are incremented where the event happens
 //!   (fetch layer, scheduler, janitor), through a shared `Arc<Metrics>`.
-//! - **Gauges that mirror state** (budget, circuit, guide horizon, coverage,
-//!   slot count, source channels) are refreshed by the `/metrics` handler on
-//!   every scrape from the store, so they can never drift from the truth.
+//! - **Gauges that mirror state** (store up, last tick, budget, circuit, guide
+//!   horizon, coverage, slot count, source channels) are refreshed by the
+//!   `/metrics` handler on every scrape, so they can never drift from the
+//!   truth. The janitor's error count is set at the end of each run.
 //!
 //! Label hygiene: label values are only ever configured provider and source
 //! names, or fixed words from the enums below; never anything derived from
@@ -19,6 +20,7 @@
 //! series to be there before the first event) and the number of series is
 //! fixed for the life of the process.
 
+use jiff::Timestamp;
 use prometheus::{
     Encoder, Gauge, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry, TextEncoder,
 };
@@ -133,6 +135,9 @@ const SOURCE_STATES: [&str; 2] = ["matched", "unmatched"];
 
 pub struct Metrics {
     registry: Registry,
+    store_up: IntGauge,
+    scheduler_last_tick: Gauge,
+    janitor_errors: IntGauge,
     requests: IntCounterVec,
     budget_used: IntGaugeVec,
     budget_limit: IntGaugeVec,
@@ -221,6 +226,30 @@ impl Metrics {
             "Channels on which the providers never agree and no provider is set as exclusive.",
         )
         .expect("valid metric");
+        let store_up = IntGauge::new(
+            "patina_store_up",
+            "1 when the database answered during this scrape, else 0.",
+        )
+        .expect("valid metric");
+        let scheduler_last_tick = Gauge::new(
+            "patina_scheduler_last_tick_timestamp_seconds",
+            "Unix time the last scheduler pass finished (process start before the first).",
+        )
+        .expect("valid metric");
+        let janitor_errors = IntGauge::new(
+            "patina_janitor_last_run_errors",
+            "Errors in the janitor's latest run (0 before the first).",
+        )
+        .expect("valid metric");
+        registry
+            .register(Box::new(store_up.clone()))
+            .expect("register");
+        registry
+            .register(Box::new(scheduler_last_tick.clone()))
+            .expect("register");
+        registry
+            .register(Box::new(janitor_errors.clone()))
+            .expect("register");
         registry
             .register(Box::new(disagreeing_channels.clone()))
             .expect("register");
@@ -256,6 +285,9 @@ impl Metrics {
         }
         Metrics {
             registry,
+            store_up,
+            scheduler_last_tick,
+            janitor_errors,
             requests,
             budget_used,
             budget_limit,
@@ -301,6 +333,22 @@ impl Metrics {
     }
 
     // -------------------------------------------------------------- gauges
+
+    /// Mirror whether the database answered (called on every scrape).
+    pub fn set_store_up(&self, up: bool) {
+        self.store_up.set(i64::from(up));
+    }
+
+    /// Mirror when the last scheduler pass finished (called on every scrape).
+    pub fn set_scheduler_last_tick(&self, at: Timestamp) {
+        self.scheduler_last_tick.set(at.as_second() as f64);
+    }
+
+    /// How many errors the janitor's latest run had (called after each run).
+    pub fn set_janitor_errors(&self, n: usize) {
+        self.janitor_errors
+            .set(i64::try_from(n).unwrap_or(i64::MAX));
+    }
 
     /// Mirror one provider's state (called on every scrape).
     pub fn set_provider_state(&self, provider: &ProviderId, st: &ProviderState) {

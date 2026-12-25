@@ -611,22 +611,24 @@ words):
 | `patina_guide_horizon_seconds` | gauge | none | Seconds until the newest programme ends |
 | `patina_guide_coverage_ratio` | gauge | none | Share of matched channels with a current or future programme, 0 to 1 |
 | `patina_guide_disagreeing_channels` | gauge | none | Channels on which the guides never agree, without those in `exclusive_channels` |
+| `patina_store_up` | gauge | none | 1 when the database answered during this scrape, else 0 |
+| `patina_scheduler_last_tick_timestamp_seconds` | gauge | none | Unix time the last scheduler pass finished; the process start until the first one has |
+| `patina_janitor_last_run_errors` | gauge | none | Errors in the janitor's latest run; 0 before the first |
 | `patina_slots_total` | gauge | none | Programmes in the master guide |
 | `patina_janitor_deleted_total` | counter | `category` | Rows or files the janitor deleted |
 | `patina_merge_dropped_total` | counter | `reason` | Provider events the parser discarded (`invalid_time`, `missing_title`, `duplicate`) |
 | `patina_source_channels` | gauge | `source`, `state` | Tuner channels per source, `matched` or `unmatched` |
 | `patina_build_info` | gauge | version label | Always 1 |
 
-The gauges that mirror state are refreshed from the database on each scrape (the
-guide figures are reused for up to 15 s). Counters start at zero when the process
+The gauges that mirror state are refreshed on each scrape (the guide figures are
+reused for up to 15 s). While `patina_store_up` is 0, those read from the
+database keep their last values. Counters start at zero when the process
 starts, so use `increase()`/`rate()`, which handle resets.
 
 ### Suggested alert rules
 
-Ready to paste. The expressions use only series that exist today. Four of the
-alerts you might want (store not ok, scheduler tick stale, janitor errors, and a
-direct success-rate gauge) have **no metric yet**; each is marked below with
-what to do meanwhile. Tune the thresholds to taste.
+Ready to paste. The expressions use only series that exist today. Tune the
+thresholds to taste.
 
 ```yaml
 groups:
@@ -656,15 +658,14 @@ groups:
           summary: "Provider {{ $labels.provider }} has used over 90% of today's request budget"
 
       - alert: PatinaNoSuccessfulFetch
-        # Counter-based stand-in for "last success timestamp", which does not
-        # exist as a metric. Cache hits do not count: only real good responses.
-        # Needs 12 h of history, so it stays quiet for the first 12 h after
-        # the series first appears.
-        expr: increase(patina_provider_requests_total{outcome="ok"}[12h]) == 0
-        for: 5m
+        # Cache hits do not count: only real good responses. The long `for`
+        # is for the hdhomerun provider, which downloads once every 20 to 28
+        # hours, and keeps the alert quiet after a restart.
+        expr: sum by (provider) (increase(patina_provider_requests_total{outcome="ok"}[1h])) == 0
+        for: 36h
         labels: {severity: warning}
         annotations:
-          summary: "No successful fetch from {{ $labels.provider }} in 12 hours"
+          summary: "No successful fetch from {{ $labels.provider }} in 36 hours"
 
       - alert: PatinaProviderSuccessRateLow
         # Derived from the counters: good responses over all requests that were
@@ -698,22 +699,38 @@ groups:
         annotations:
           summary: "Patina's guides disagree on another channel; see guide_check in /status"
 
-      # --- Wanted, but not possible yet --------------------------------------
-      # store not ok:        requires a future metric. /status has store.ok;
-      #                      meanwhile probe /status with the blackbox or json
-      #                      exporter, or alert on the container's HEALTHCHECK.
-      # scheduler tick stale: requires a future metric (/status has
-      #                      scheduler.last_tick_at). PatinaGuideHorizonShort
-      #                      catches the consequence.
-      # janitor errors > 0:  requires a future metric (/status has
-      #                      janitor.errors).
-```
+      - alert: PatinaStoreDown
+        expr: patina_store_up == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Patina cannot reach its database"
 
-Notes: `PatinaNoSuccessfulFetch` and `PatinaProviderSuccessRateLow` use the
-counters, so an idle but healthy instance (nothing due for 12 h) can in theory
-trigger the first. With the default refresh rules (nearest windows every 3 h)
-that does not happen in practice; if it does, your budget or circuit is the
-reason and the other alerts will say which.
+      - alert: PatinaSchedulerStalled
+        # A pass normally finishes every minute. Filling an empty guide takes
+        # longer, so leave room for that.
+        expr: time() - patina_scheduler_last_tick_timestamp_seconds > 1800
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Patina's scheduler has not finished a pass in over 30 minutes"
+
+      - alert: PatinaJanitorErrors
+        # Stays until a run without errors, normally a day later.
+        expr: patina_janitor_last_run_errors > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Patina's last cleanup had errors; see janitor.errors in /status"
+
+      - alert: PatinaMetricsMissing
+        # Without this, no other rule fires when Patina is down or the scrape
+        # is refused.
+        expr: absent(patina_build_info)
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "Prometheus gets no metrics from Patina"
+```
 
 ## Troubleshooting
 

@@ -628,6 +628,9 @@ async fn metrics_include_all_required_names() {
         "patina_merge_dropped_total",
         "patina_build_info",
         "patina_source_channels",
+        "patina_store_up",
+        "patina_scheduler_last_tick_timestamp_seconds",
+        "patina_janitor_last_run_errors",
     ] {
         assert!(
             m.lines().any(|l| l.starts_with(&format!("# TYPE {name} "))),
@@ -999,9 +1002,10 @@ async fn metrics_scrape_survives_store_error() {
         &[("provider", "gracenote"), ("outcome", "ok")],
     );
     assert!(requests_ok > 0.0);
+    assert_eq!(series(&m1, "patina_store_up", &[]), 1.0);
 
     // The database goes away: the scrape still answers 200 with the
-    // counters, and the gauges keep their last values.
+    // counters, says so, and the other gauges keep their last values.
     failing.fail_stats.store(true, Ordering::SeqCst);
     let resp = authed(&r.app, "/metrics").await;
     assert_eq!(resp.status, StatusCode::OK);
@@ -1016,6 +1020,30 @@ async fn metrics_scrape_survives_store_error() {
         requests_ok
     );
     assert!(!m2.contains("s3cretpw"));
+    assert_eq!(series(&m2, "patina_store_up", &[]), 0.0);
+
+    // And it comes back.
+    failing.fail_stats.store(false, Ordering::SeqCst);
+    let m3 = scrape(&r).await;
+    assert_eq!(series(&m3, "patina_store_up", &[]), 1.0);
+}
+
+#[tokio::test]
+async fn last_tick_metric_stands_still_when_the_scheduler_does() {
+    let name = "patina_scheduler_last_tick_timestamp_seconds";
+    let r = rig(Opts::default()).await;
+    let start = now0().as_second() as f64;
+
+    // No pass has finished yet: the process start, however late it is.
+    r.clock.advance(Duration::from_secs(600));
+    assert_eq!(series(&scrape_open(&r).await, name, &[]), start);
+
+    r.sched.tick().await;
+    assert_eq!(series(&scrape_open(&r).await, name, &[]), start + 600.0);
+
+    // Time passes without a pass: the value stays, so its age grows.
+    r.clock.advance(Duration::from_secs(3600));
+    assert_eq!(series(&scrape_open(&r).await, name, &[]), start + 600.0);
 }
 
 // -------------------------------------------------------------------- auth
