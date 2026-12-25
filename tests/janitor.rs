@@ -926,8 +926,21 @@ async fn failing_category_does_not_stop_the_run() {
 
     let failing = Arc::new(FailingStore::new(env.store.clone()));
     failing.fail_raw_delete.store(true, Ordering::SeqCst);
-    let j = Janitor::new(failing, Retention::default(), None, env.clock.clone());
+    let metrics = Arc::new(Metrics::new("t", &[], &[]));
+    let j = Janitor::new(
+        failing.clone(),
+        Retention::default(),
+        None,
+        env.clock.clone(),
+    )
+    .with_metrics(metrics.clone());
+    let errors_shown = |n: u32| {
+        let line = format!("patina_janitor_last_run_errors {n}");
+        metrics.render().lines().any(|l| l == line)
+    };
+    assert!(errors_shown(0));
     let report = j.run_once().await;
+    assert!(errors_shown(1));
 
     assert_eq!(report.raw_deleted, 0);
     assert_eq!(report.programmes_deleted, 1, "later categories still run");
@@ -940,6 +953,11 @@ async fn failing_category_does_not_stop_the_run() {
         "no driver text in the report: {text}"
     );
     assert_eq!(env.count("SELECT COUNT(*) FROM raw_responses").await, 1);
+
+    // The next good run clears the error.
+    failing.fail_raw_delete.store(false, Ordering::SeqCst);
+    j.run_once().await;
+    assert!(errors_shown(0));
 }
 
 // ---------------------------------------------------------------- safety

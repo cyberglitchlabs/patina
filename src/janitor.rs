@@ -179,7 +179,8 @@ impl Janitor {
         }
     }
 
-    /// Count deletions in `patina_janitor_deleted_total`.
+    /// Count deletions in `patina_janitor_deleted_total` and show the latest
+    /// run's errors in `patina_janitor_last_run_errors`.
     pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = Some(metrics);
         self
@@ -560,6 +561,7 @@ impl Janitor {
             m.janitor_deleted(JanitorCategory::History, rep.history_deleted);
             m.janitor_deleted(JanitorCategory::State, rep.state_deleted);
             m.janitor_deleted(JanitorCategory::Disk, rep.disk_evicted);
+            m.set_janitor_errors(rep.errors.len());
         }
         if let Some(sink) = &self.sink
             && let Ok(mut slot) = sink.write()

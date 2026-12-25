@@ -560,11 +560,14 @@ impl Admin {
     }
 
     /// Refresh the state-mirroring gauges from the store, then render. A
-    /// store error leaves the previous gauge values in place; the counters
-    /// are always there, so a scrape never fails because of the database.
+    /// store error sets `patina_store_up` to 0 and leaves the other gauges at
+    /// their previous values; the counters are always there, so a scrape never
+    /// fails because of the database.
     pub async fn metrics_text(&self) -> String {
         let deadline = Instant::now() + self.deps.store_timeout;
         let now = self.deps.clock.now();
+        let up = self.within(deadline, "ping", self.deps.store.ping()).await;
+        self.deps.metrics.set_store_up(up.is_some());
         for id in &self.deps.providers {
             let state = self
                 .within(
@@ -589,7 +592,12 @@ impl Admin {
                     .set_source_channels(&m.name, m.matched.len(), m.unmatched);
             }
         }
-        let check = self.deps.scheduler.snapshot(now).guide_check;
+        let snapshot = self.deps.scheduler.snapshot(now);
+        // Before the first pass finishes, count from the process start, so a
+        // scheduler that hangs in its very first pass is noticed too.
+        let last_tick = snapshot.last_tick.map_or(self.started_at, |(at, _)| at);
+        self.deps.metrics.set_scheduler_last_tick(last_tick);
+        let check = snapshot.guide_check;
         self.deps
             .metrics
             .set_disagreeing_channels(check.map_or(0, |c| c.open().count()));
