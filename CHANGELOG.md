@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.1.3](https://github.com/cyberglitchlabs/patina/compare/v0.1.2...v0.1.3) (2026-12-25)
+
+
+### Features
+
+* add metrics for a stalled scheduler, database and janitor ([2d8e325](https://github.com/cyberglitchlabs/patina/commit/2d8e3253e19fec511948322dc77567939e83182b))
+* add metrics for a stalled scheduler, database and janitor ([6b1751a](https://github.com/cyberglitchlabs/patina/commit/6b1751a5061b1c938f57732b92f85c88f3729986))
+* let chosen channels use the HDHomeRun guide alone ([6dfaad0](https://github.com/cyberglitchlabs/patina/commit/6dfaad02c6ba5ef67d0f38f42389043b41ba5fa6))
+* let chosen channels use the HDHomeRun guide alone ([c082e2f](https://github.com/cyberglitchlabs/patina/commit/c082e2f8edae68d1f1443e3e9ed0088c7afc7d00))
+* **provider:** add the HDHomeRun guide as a second provider ([1a0ce9c](https://github.com/cyberglitchlabs/patina/commit/1a0ce9cd4f2464bc26970d1b194fe8d57235b5e9))
+* **provider:** add the HDHomeRun guide as a second provider ([c13763f](https://github.com/cyberglitchlabs/patina/commit/c13763f90ae2522fc9c3d266726908238fa6d270))
+* report channels where the two guides never agree ([0067486](https://github.com/cyberglitchlabs/patina/commit/00674865460339acbd049cfd648353054a646736))
+* report channels where the two guides never agree ([86fe825](https://github.com/cyberglitchlabs/patina/commit/86fe825d020247ef2d33de84a1b01a16e5634ad3))
+
+
+### Bug Fixes
+
+* **merge:** make the HDHomeRun guide a gap-filling fallback ([fb93a8d](https://github.com/cyberglitchlabs/patina/commit/fb93a8d0cc7a76317fcc1c02a7507f687eeff77c))
+* **merge:** make the HDHomeRun guide a gap-filling fallback ([bf4f6b5](https://github.com/cyberglitchlabs/patina/commit/bf4f6b5d49873ad289d2527ceb5a81a94f6cc115))
+* **provider:** address review of the HDHomeRun provider ([9f1d177](https://github.com/cyberglitchlabs/patina/commit/9f1d1770a87ead42e97fc90ea3ed04b4c1be0f8e))
+
 ## [0.1.2](https://github.com/cyberglitchlabs/patina/compare/v0.1.1...v0.1.2) (2026-11-23)
 
 
