@@ -13,8 +13,10 @@ and when, so a bad fetch does not wipe your guide.
 service. It never touches video. It does not include guide data of its own,
 and it is not affiliated with or endorsed by Gracenote or Jellyfin.
 
-> **Status: pre-release (0.x).** The feature set for v1 is implemented, but no
-> version has been released yet. Expect rough edges and changes.
+> **Status: early releases (0.x).** The feature set for v1 is implemented and
+> numbered versions are published
+> ([releases](https://github.com/cyberglitchlabs/patina/releases),
+> [changelog](CHANGELOG.md)). Expect rough edges, and changes between versions.
 
 **Working on it?** Start with [`CONTRIBUTING.md`](CONTRIBUTING.md) (rules for
 people and agents), the [`GLOSSARY.md`](GLOSSARY.md) (shared vocabulary), and
@@ -67,10 +69,9 @@ lineups = ["home"]
 ```
 
 Run it. The image is `ghcr.io/cyberglitchlabs/patina` (see
-[Container image](#container-image) for the tags). No release exists yet (see
-Status above), so until the first one use `:edge` instead of `:latest` below,
-or build it yourself with `docker build -t patina .` in a checkout and use
-`patina`:
+[Container image](#container-image) for the tags). `:latest` is the newest
+release; to build it yourself instead, run `docker build -t patina .` in a
+checkout and use `patina`:
 
 ```sh
 docker volume create patina-data
@@ -146,16 +147,14 @@ Registry path: `ghcr.io/cyberglitchlabs/patina`
 | --- | --- |
 | `edge` | The latest push to `main`. Moves on every push; for trying things out. |
 | `sha-<short>` | One specific commit (7 characters of the commit id). Never moves. |
-| `X.Y.Z`, `X.Y`, `X`, `latest` | Releases, once the first one exists. |
+| `X.Y.Z` | One release, for example `0.1.2`. Pin this one if you want to choose when to upgrade. |
+| `X.Y`, `X`, `latest` | The newest release in that series, or of all. Moves with each release. |
 
 Automatic builds (`edge`, `sha-*`) are `linux/amd64` only; releases are
 multi-arch (`linux/amd64` and `linux/arm64`). Pull and run it as in the quick
-start above, for example `docker pull ghcr.io/cyberglitchlabs/patina:edge`.
+start above, for example `docker pull ghcr.io/cyberglitchlabs/patina:latest`.
 
-GHCR packages can be private by default. If `docker pull` answers `denied`,
-a maintainer must set the package visibility to Public (package settings,
-Change visibility; this cannot be done through the API), or you must pull with
-an image pull secret.
+The image is public; no login or pull secret is needed.
 
 ## Configuration
 
@@ -189,8 +188,9 @@ Structured settings exist only in the TOML file:
   (hard cap on requests per day; default 150, or 24 for `hdhomerun`), optional
   `base_url` (testing only). `gracenote` takes one or more
   `[[providers.lineups]]` with `name`, `lineup_id`, `postal_code`, `country`.
-  `hdhomerun` takes `device_url` (the tuner) and exactly one lineup with only a
-  `name`.
+  `hdhomerun` takes `device_url` (the tuner), exactly one lineup with only a
+  `name`, and optionally `exclusive_channels` (channel numbers that use only
+  this guide, for stations Gracenote gets wrong).
 - `[[sources]]`: where your channel list comes from. `kind = "hdhomerun"` with
   the tuner `url`, or `kind = "static"` with a hand-written
   `[[sources.channels]]` list; plus `lineups = [...]` (names from
@@ -334,8 +334,7 @@ Releases are automated with [release-please](https://github.com/googleapis/relea
    `BREAKING CHANGE:` footer) bumps the **minor** (0.1.x to 0.2.0), and `fix:`
    also bumps the patch.
 2. release-please opens (and keeps updating) a **release PR** that bumps the
-   version in `Cargo.toml`/`Cargo.lock` and writes `CHANGELOG.md`. The first
-   one proposes the first release after 0.1.0.
+   version in `Cargo.toml`/`Cargo.lock` and writes `CHANGELOG.md`.
 3. Merging the release PR creates the tag (`vX.Y.Z`) and GitHub release. The
    same workflow then builds the `linux/amd64` + `linux/arm64` image and pushes
    `ghcr.io/cyberglitchlabs/patina` with the tags `X.Y.Z`, `X.Y`, `X` and
